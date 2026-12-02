@@ -229,7 +229,7 @@ Kelas adalah kombinasi **cabang × jenjang**. Menu Kelas menampung data penempat
 | SPP-9 | Verifikasi: admin/ustadzah/PJ mencocokkan bukti dengan mutasi bank, lalu menandai Terbayar atau menolak dengan alasan wajib | P0 |
 | SPP-10 | Pembayaran tercatat **tidak bisa diedit atau dihapus**. Koreksi: batalkan entri (alasan wajib), lalu catat entri baru | P0 |
 | SPP-11 | Status tagihan: **Belum bayar → Menunggu verifikasi → Terbayar**. Tagihan bulan sebelumnya yang belum lunas tampil sebagai **Tunggakan** | P0 |
-| SPP-12 | Tanggal 10 adalah **tanggal pengingat, bukan batas bayar**: tampilkan daftar keluarga berstatus Belum bayar dan Tunggakan, satu baris per keluarga | P1 |
+| SPP-12 | Tanggal 10 adalah **tanggal pengingat, bukan batas bayar**: tampilkan daftar santri berstatus Belum bayar dan Tunggakan, **satu baris per santri** (dicari dengan nama/ID santri atau nama wali; diubah dari "per keluarga" atas permintaan pengguna, Des 2026). Link & pesan WA tetap per keluarga, kakak-adik tidak dikirimi pesan ganda; catat bayar hanya tagihan santri terpilih, saudara bisa ditambahkan | P1 |
 | SPP-13 | Impor SPP untuk data awal (saldo tunggakan, riwayat pembayaran) | P1 |
 | SPP-14 | Rekap pembayaran per santri, cabang, dan periode; ekspor PDF | P0 |
 | SPP-15 | Angka keuangan di laporan dicocokkan dengan mutasi bank sebelum dipublikasikan. Tutup periode bulanan **[Usulan]** | P1 |

@@ -227,7 +227,8 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
       `SELECT f.id, ${FAMILY_LABEL()} AS "fatherName", f.mother_name AS "motherName", f.wa_phone AS "waPhone",
          (SELECT MAX(created_at) FROM wa_dispatch_log w WHERE w.family_id = f.id) AS "lastSent",
          (SELECT COUNT(*) FROM payments p WHERE p.family_id = f.id AND p.state = 'MENUNGGU')::int AS pending
-       FROM families f WHERE f.id = ANY($1) AND ($2::text IS NULL OR f.father_name ILIKE $2 OR f.mother_name ILIKE $2) ORDER BY f.father_name`, [famIds, q ? `%${q}%` : null]);
+       FROM families f WHERE f.id = ANY($1) AND ($2::text IS NULL OR f.father_name ILIKE $2 OR f.mother_name ILIKE $2
+         OR EXISTS (SELECT 1 FROM students s WHERE s.family_id = f.id AND (s.full_name ILIKE $2 OR s.nickname ILIKE $2 OR s.nis ILIKE $2))) ORDER BY f.father_name`, [famIds, q ? `%${q}%` : null]);
     const kids = await this.db.many(`SELECT id, family_id, nickname, full_name FROM students WHERE family_id = ANY($1) AND ($2::int[] IS NULL OR branch_id = ANY($2))`, [famIds, ids]);
     return fams.map((f) => {
       const mine = open.filter((i) => i.family_id === f.id);
@@ -238,13 +239,45 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
     }).filter((f) => f.total > 0 || f.pending > 0);
   }
 
+  /**
+   * Daftar menu Bayar per santri: satu baris per santri yang punya tagihan jatuh tempo (BELUM/TUNGGAKAN) di scope cabang.
+   * Pembayaran & link wali tetap per keluarga (familyId); siblings = saudara yang juga punya tagihan terbuka.
+   * Cari: nama lengkap, panggilan, ID santri, atau nama ayah/ibu.
+   */
+  async payStudents(user: AuthUser, q?: string) {
+    const ids = this.ids(user);
+    const { sql } = this.invoicesSql(`WHERE status IN ('BELUM','TUNGGAKAN') AND ($1::int[] IS NULL OR branch_id = ANY($1)) ORDER BY COALESCE(due_date, period), id`);
+    const open = await this.db.many(sql, [ids]);
+    const stuIds = [...new Set(open.map((i) => i.student_id))];
+    if (!stuIds.length) return [];
+    const all = await this.db.many(
+      `SELECT s.id, s.full_name AS "fullName", s.nickname, s.nis, b.name AS "branchName", ${FAMILY_LABEL()} AS "waliName",
+         (SELECT MAX(created_at) FROM wa_dispatch_log w WHERE w.family_id = s.family_id) AS "lastSent",
+         ($2::text IS NULL OR s.full_name ILIKE $2 OR s.nickname ILIKE $2 OR s.nis ILIKE $2 OR f.father_name ILIKE $2 OR f.mother_name ILIKE $2) AS hit
+       FROM students s JOIN branches b ON b.id = s.branch_id LEFT JOIN families f ON f.id = s.family_id
+       WHERE s.id = ANY($1) ORDER BY s.full_name`, [stuIds, q ? `%${q}%` : null]);
+    const rows = all.map((s) => {
+      const mine = open.filter((i) => i.student_id === s.id);
+      return { id: s.id, familyId: mine[0].family_id as number, fullName: s.fullName, nickname: s.nickname, nis: s.nis, branchName: s.branchName,
+        waliName: s.waliName, lastSent: s.lastSent, hit: s.hit as boolean,
+        items: mine.map((i) => i.label as string), count: mine.length, total: mine.reduce((a, i) => a + i.amount - i.paid_ok, 0),
+        status: mine.some((i) => i.status === 'TUNGGAKAN') ? 'TUNGGAKAN' : 'BELUM' };
+    });
+    // saudara = santri lain di keluarga yang sama (scope cabang, belum keluar), ditagih atau tidak
+    const sibs = await this.db.many(
+      `SELECT id, family_id, nickname, full_name FROM students WHERE family_id = ANY($1) AND status <> 'KELUAR' AND ($2::int[] IS NULL OR branch_id = ANY($2)) ORDER BY birth_date NULLS LAST, full_name`,
+      [[...new Set(rows.map((r) => r.familyId))], ids]);
+    return rows.filter((r) => r.hit && r.total > 0).map(({ hit, ...r }) => ({
+      ...r, siblings: sibs.filter((o) => o.family_id === r.familyId && o.id !== r.id).map((o) => o.nickname || o.full_name.split(' ')[0]) }));
+  }
+
   /** Tagihan terbuka keluarga. scheduled: ikut cicilan yang belum jatuh tempo (catat bayar / lunasi lebih awal); kirim WA tidak. */
   async familyInvoices(user: AuthUser, familyId: number, scheduled = false) {
     const ids = this.ids(user);
     const { sql } = this.invoicesSql(`WHERE family_id = $1 AND status = ANY($3) AND ($2::int[] IS NULL OR branch_id = ANY($2)) ORDER BY COALESCE(due_date, period), id`);
     const rows = await this.db.many(sql, [familyId, ids, scheduled ? ['BELUM', 'TUNGGAKAN', 'TERJADWAL'] : ['BELUM', 'TUNGGAKAN']]);
     const kids = await this.db.many('SELECT id, nickname, full_name FROM students WHERE family_id = $1', [familyId]);
-    return rows.map((i) => ({ id: i.id, type: i.type, label: i.label, amount: i.amount - i.paid_ok, status: i.status, note: i.note, dueDate: i.due_date,
+    return rows.map((i) => ({ id: i.id, studentId: i.student_id as number, type: i.type, label: i.label, amount: i.amount - i.paid_ok, status: i.status, note: i.note, dueDate: i.due_date,
       student: (kids.find((k) => k.id === i.student_id)?.nickname) || kids.find((k) => k.id === i.student_id)?.full_name }));
   }
 
@@ -315,7 +348,8 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
     return this.db.many(
       `SELECT p.id, p.amount, p.paid_at AS "paidAt", p.method, p.source, p.state, p.note, p.cancel_reason AS "cancelReason", p.created_at AS "createdAt",
               (p.proof_path IS NOT NULL) AS "hasProof", f.id AS "familyId", ${FAMILY_LABEL()} AS "fatherName", r.name AS "recordedBy", v.name AS "verifiedBy",
-              (SELECT string_agg(i.label || ' · ' || COALESCE(s.nickname, s.full_name), ', ') FROM payment_allocations a JOIN invoices i ON i.id = a.invoice_id JOIN students s ON s.id = i.student_id WHERE a.payment_id = p.id) AS items
+              (SELECT string_agg(i.label || ' · ' || COALESCE(s.nickname, s.full_name), ', ') FROM payment_allocations a JOIN invoices i ON i.id = a.invoice_id JOIN students s ON s.id = i.student_id WHERE a.payment_id = p.id) AS items,
+              (SELECT string_agg(DISTINCT s.full_name, ' & ') FROM payment_allocations a JOIN invoices i ON i.id = a.invoice_id JOIN students s ON s.id = i.student_id WHERE a.payment_id = p.id) AS students
        FROM payments p JOIN families f ON f.id = p.family_id LEFT JOIN users r ON r.id = p.recorded_by LEFT JOIN users v ON v.id = p.verified_by
        WHERE ($1::text IS NULL OR p.state = $1)
          AND ($2::int[] IS NULL OR EXISTS (SELECT 1 FROM payment_allocations a JOIN invoices i ON i.id = a.invoice_id WHERE a.payment_id = p.id AND i.branch_id = ANY($2)))
@@ -433,6 +467,7 @@ export class BillingController {
   @Post('spp/generate') @Perm('spp.input') gen(@CurrentUser() u: AuthUser, @Query('month') m?: string) { return this.s.generateManual(u, m || undefined); }
   @Post('spp/generate-reregistration') @Perm('spp.input') regen(@CurrentUser() u: AuthUser) { return this.s.generateReregistration(u); }
   // Bayar
+  @Get('bayar/students') @Perm('bayar.lihat') payStudents(@CurrentUser() u: AuthUser, @Query('q') q?: string) { return this.s.payStudents(u, q); }
   @Get('bayar/families') @Perm('bayar.lihat') families(@CurrentUser() u: AuthUser, @Query('q') q?: string) { return this.s.families(u, q); }
   @Get('bayar/families/:id/invoices') @Perm('bayar.lihat') famInv(@CurrentUser() u: AuthUser, @Param('id', ParseIntPipe) id: number, @Query('terjadwal') t?: string) { return this.s.familyInvoices(u, id, t === '1'); }
   @Post('bayar/families/:id/link') @Perm('bayar.input') link(@CurrentUser() u: AuthUser, @Param('id', ParseIntPipe) id: number) { return this.s.createLink(u, id); }

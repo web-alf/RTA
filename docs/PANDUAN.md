@@ -103,10 +103,12 @@ Santri → **Impor data** → unduh template **Excel (.xlsx)** atau CSV (kolomny
 ### Menagih SPP (menu Bayar)
 Gambaran alur lengkap (tagihan → bayar → verifikasi) ada di [ALUR_SPP_BAYAR.md](ALUR_SPP_BAYAR.md).
 
-1. Tab **Kirim tagihan**: daftar keluarga yang belum bayar. Kirim satu (**Kirim WA**), centang beberapa (**Kirim terpilih**), atau **Kirim semua**.
+1. Tab **Kirim tagihan**: daftar **santri** yang belum bayar (satu baris per santri). Cari dengan nama santri, nama panggilan, ID santri (mis. `RTA-GNK-004`), atau nama wali. Kirim satu (**Kirim WA**), centang beberapa (**Kirim terpilih**), atau **Kirim semua**.
+   - Link dan pesan WA tetap **per keluarga**: kakak-adik yang sama-sama dicentang hanya dikirimi **satu** pesan berisi semua tagihan keluarga. Di bawah nama santri tercantum **Saudara: …** agar mudah dikenali.
 2. Antrean terbuka satu keluarga per layar dengan pratinjau pesan. **Buka WhatsApp** membuka chat wali dengan pesan dan link unik; kirim dari WhatsApp, lalu lanjut ke keluarga berikutnya (atau **Lewati**).
 3. Wali membuka link, melihat rincian dan rekening, lalu mengunggah foto bukti. Bukti masuk ke tab **Bukti masuk**.
-4. Wali yang mengirim bukti lewat chat WA atau membayar tunai: **Upload bukti WA / catat tunai** → pilih keluarga → centang tagihan → unggah foto (tunai tidak perlu foto) → Simpan.
+4. Wali yang mengirim bukti lewat chat WA atau membayar tunai: **Catat bayar** di baris santri (atau **Upload bukti WA / catat tunai** → cari santri) → centang tagihan → unggah foto (tunai tidak perlu foto) → Simpan.
+   - Yang tampil hanya tagihan **santri itu**. Bila wali mentransfer sekaligus untuk kakak/adiknya, tekan **Tambahkan** pada kotak *saudara juga punya tagihan* agar semuanya tercatat dalam satu bukti.
 - Semua yang Anda catat **menunggu verifikasi PJ**. Pembayaran sebagian belum didukung: nominal mengikuti tagihan yang dicentang.
 
 ### LPS

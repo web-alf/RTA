@@ -27,3 +27,6 @@ Thumbs.db
 # Konfigurasi deploy lokal (berisi token Cloudflare)
 deploy/deploy.local.env
 backups/
+
+# Laporan threat model (Grim Prompter) — berisi detail sensitif, review dulu sebelum dibagikan
+/threat-model/

@@ -1,6 +1,6 @@
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Download, Plus, Upload } from 'lucide-react';
 import { can, download, get, post, tgl } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -13,6 +13,13 @@ const LEVEL: Record<string, string> = {
   JUZ28: 'Juz 28',
 };
 const MASK = 'Disembunyikan';
+/** Jumlah santri per muat (infinite scroll); API membatasi maks. 100 */
+const SIZE = 50;
+const scrollKey = (k: string) => `santri:scroll:${k}`;
+const store = {
+  get: (k: string) => { try { return Number(sessionStorage.getItem(k) ?? 0); } catch { return 0; } },
+  set: (k: string, v: number) => { try { sessionStorage.setItem(k, String(v)); } catch { /* storage diblokir: abaikan */ } },
+};
 const hidden = (v?: string | null) => (v === MASK ? <span className="text-n-500">{MASK}</span> : v || '—');
 
 export default function Santri() {
@@ -21,22 +28,47 @@ export default function Santri() {
   const [sp, setSp] = useSearchParams();
   const q = sp.get('q') ?? '',
     branchId = sp.get('branchId') ?? '',
-    status = sp.get('status') ?? '',
-    page = Number(sp.get('page') ?? 1);
+    status = sp.get('status') ?? '';
   const set = (k: string, v: string) => {
     const n = new URLSearchParams(sp);
     v ? n.set(k, v) : n.delete(k);
-    if (k !== 'page') n.delete('page');
+    n.delete('page'); // sisa tautan lama berhalaman
     setSp(n);
   };
   const branches = useQuery({
     queryKey: ['branches'],
     queryFn: () => get('/branches'),
   });
-  const list = useQuery({
-    queryKey: ['students', q, branchId, status, page],
-    queryFn: () => get(`/students?q=${encodeURIComponent(q)}&branchId=${branchId}&status=${status}&page=${page}&size=25`),
+  // infinite scroll: halaman berikutnya dimuat saat penanda di bawah daftar terlihat
+  const list = useInfiniteQuery({
+    queryKey: ['students', q, branchId, status],
+    queryFn: ({ pageParam }) => get(`/students?q=${encodeURIComponent(q)}&branchId=${branchId}&status=${status}&page=${pageParam}&size=${SIZE}`),
+    initialPageParam: 1,
+    getNextPageParam: (last: any, all) => (all.length * SIZE < last.total ? all.length + 1 : undefined),
   });
+  const first = list.data?.pages[0];
+  const rows: any[] = list.data?.pages.flatMap((p: any) => p.rows) ?? [];
+  const total: number = first?.total ?? 0;
+  const sentinel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el || !list.hasNextPage) return;
+    const io = new IntersectionObserver((es) => { if (es[0].isIntersecting && !list.isFetchingNextPage && !list.isFetchNextPageError) list.fetchNextPage(); }, { rootMargin: '0px 0px 400px 0px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [list.hasNextPage, list.isFetchingNextPage, list.isFetchNextPageError, rows.length]);
+  // kembali dari detail santri: pulihkan posisi gulir (halaman yang sudah dimuat masih di cache)
+  const key = `${q}|${branchId}|${status}`;
+  const restored = useRef(false);
+  const cachedAtMount = useRef(list.data !== undefined); // data baru (bukan kembali dari detail) mulai dari atas
+  useEffect(() => {
+    if (restored.current || !list.data) return;
+    restored.current = true;
+    if (!cachedAtMount.current) return;
+    const y = store.get(scrollKey(key));
+    if (y > 0) requestAnimationFrame(() => window.scrollTo(0, y));
+  }, [list.data]);
+  useEffect(() => () => store.set(scrollKey(key), window.scrollY), [key]);
   const [term, setTerm] = useState(q);
   const [imp, setImp] = useState(false);
   const [impResult, setImpResult] = useState<any>(null);
@@ -57,8 +89,7 @@ export default function Santri() {
       setImpResult({ ok: false, errors: [{ row: '-', message: e.message }] });
     }
   };
-  const showSubsidi = list.data?.rows.some((r: any) => 'subsidyLabel' in r); // API tidak mengirim kolom ini ke role non-sensitif
-  const pages = Math.max(1, Math.ceil((list.data?.total ?? 0) / 25));
+  const showSubsidi = rows.some((r: any) => 'subsidyLabel' in r); // API tidak mengirim kolom ini ke role non-sensitif
   return (
     <div>
       <PageHeader
@@ -124,11 +155,11 @@ export default function Santri() {
           value={status}
           onChange={(v) => set('status', v)}
           items={[
-            { value: '', label: 'Semua', n: list.data?.counts?.[''] },
-            { value: 'AKTIF', label: 'Aktif', n: list.data?.counts?.AKTIF },
-            { value: 'CUTI', label: 'Cuti', n: list.data?.counts?.CUTI },
-            { value: 'INDENT', label: 'Indent', n: list.data?.counts?.INDENT },
-            { value: 'KELUAR', label: 'Keluar', n: list.data?.counts?.KELUAR },
+            { value: '', label: 'Semua', n: first?.counts?.[''] },
+            { value: 'AKTIF', label: 'Aktif', n: first?.counts?.AKTIF },
+            { value: 'CUTI', label: 'Cuti', n: first?.counts?.CUTI },
+            { value: 'INDENT', label: 'Indent', n: first?.counts?.INDENT },
+            { value: 'KELUAR', label: 'Keluar', n: first?.counts?.KELUAR },
           ]}
         />
       </div>
@@ -163,16 +194,14 @@ export default function Santri() {
               </tr>
             </thead>
             <tbody>
-              {list.data?.rows.map((s: any) => (
+              {rows.map((s: any) => (
                 <tr key={s.id} className="group hover:bg-brand-50 whitespace-nowrap">
                   <td className="td pl-5 num">{s.nis}</td>
                   <td className="td sticky left-0 z-10 bg-white group-hover:bg-brand-50">
-                    <Link to={`/santri/${s.id}`} className="flex items-center gap-3">
+                    {/* nama panjang dipotong "…" agar kolom tidak melebar; nama lengkap di title & halaman detail */}
+                    <Link to={`/santri/${s.id}`} className="flex items-center gap-3" title={s.fullName}>
                       <Avatar name={s.fullName} />
-                      <span>
-                        <span className="font-semibold text-n-900 block">{s.fullName}</span>
-                        {s.nickname && <span className="text-xs text-n-600">{s.nickname}</span>}
-                      </span>
+                      <span className="font-semibold text-n-900 block max-w-[210px] truncate">{s.fullName}</span>
                     </Link>
                   </td>
                   <td className="td">{s.gender === 'L' ? 'Laki-laki' : 'Perempuan'}</td>
@@ -202,7 +231,7 @@ export default function Santri() {
           </table>
         </div>
         <div className="md:hidden p-4 space-y-3">
-          {list.data?.rows.map((s: any) => (
+          {rows.map((s: any) => (
             <Link key={s.id} to={`/santri/${s.id}`} className="card flex items-center gap-3 px-4 min-h-[72px]">
               <Avatar name={s.fullName} />
               <div className="flex-1 min-w-0">
@@ -216,7 +245,8 @@ export default function Santri() {
             </Link>
           ))}
         </div>
-        {list.data && !list.data.rows.length && (
+        {list.isPending && <div className="text-sm text-n-600 p-5">Memuat…</div>}
+        {list.data && !rows.length && (
           <Empty
             text="Belum ada santri yang cocok."
             action={
@@ -238,17 +268,24 @@ export default function Santri() {
           <Plus size={26} />
         </Link>
       )}
-      {pages > 1 && (
-        <div className="flex items-center justify-end gap-2 mt-4 text-sm">
-          <button className="btn-secondary !h-9" disabled={page <= 1} onClick={() => set('page', String(page - 1))}>
-            ‹
-          </button>
-          <span className="tnum">
-            {page} / {pages}
-          </span>
-          <button className="btn-secondary !h-9" disabled={page >= pages} onClick={() => set('page', String(page + 1))}>
-            ›
-          </button>
+      {rows.length > 0 && (
+        <div className="mt-4 text-center text-[13px] text-n-600" aria-live="polite">
+          {list.isFetchingNextPage ? (
+            <span className="inline-flex items-center gap-2 font-bold text-brand-800">
+              <span className="w-4 h-4 rounded-full border-2 border-brand-200 border-t-brand-600 animate-spin" aria-hidden />
+              Memuat santri berikutnya…
+            </span>
+          ) : list.isFetchNextPageError ? (
+            <span className="inline-flex items-center gap-3">
+              Gagal memuat santri berikutnya.
+              <button className="btn-secondary !h-9" onClick={() => list.fetchNextPage()}>Coba lagi</button>
+            </span>
+          ) : list.hasNextPage ? (
+            <span className="tnum">Menampilkan {rows.length} dari {total} santri</span>
+          ) : (
+            <span className="tnum font-semibold text-success-fg">Semua {total} santri sudah ditampilkan</span>
+          )}
+          <div ref={sentinel} className="h-px" aria-hidden />
         </div>
       )}
 

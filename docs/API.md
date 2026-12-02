@@ -91,11 +91,12 @@ Error seragam: `{ "message": "...", "details": ["..."]? }`. 401 = sesi berakhir,
 | GET | `/spp/students/:id/invoices` | Tagihan satu santri |
 | POST | `/spp/generate?month=YYYY-MM` (spp.input) | Buat SPP bulan itu, sama dengan penjadwal tanggal 1 (idempotent; otomatis tiap jam). Kosong = bulan berjalan (WIB); format salah atau lebih dari satu bulan ke depan → 400. Tercatat di audit (`generate`/`invoice`) → `{created, period}` |
 | POST | `/spp/generate-reregistration` (spp.input) | Daftar ulang untuk santri Aktif & Cuti (tidak ganda) |
-| GET | `/bayar/families?q` | Keluarga dengan tagihan terbuka: total, status, terakhir dikirim, bukti menunggu |
-| GET | `/bayar/families/:id/invoices?terjadwal=1` | Tagihan terbuka satu keluarga (`dueDate` untuk cicilan). `terjadwal=1` ikut cicilan yang belum jatuh tempo (catat bayar / lunasi lebih awal); tanpa itu hanya yang jatuh tempo (dipakai pesan WA) |
+| GET | `/bayar/students?q` | Daftar menu Bayar per santri: satu baris per santri dengan tagihan jatuh tempo (BELUM/TUNGGAKAN) di scope cabang. `{id, familyId, fullName, nickname, nis, branchName, waliName, lastSent, items[label], count, total, status, siblings[nama panggilan saudara di keluarga yang sama, scope cabang, belum keluar; ditagih atau tidak]}`. `q` mencari nama lengkap, panggilan, ID santri, atau nama ayah/ibu. Tanpa label subsidi. Pembayaran & link tetap memakai `familyId` |
+| GET | `/bayar/families?q` | Keluarga dengan tagihan terbuka: total, status, terakhir dikirim, bukti menunggu. `q` juga mencocokkan nama/ID santri |
+| GET | `/bayar/families/:id/invoices?terjadwal=1` | Tagihan terbuka satu keluarga (`dueDate` untuk cicilan, `studentId` untuk menyaring per santri). `terjadwal=1` ikut cicilan yang belum jatuh tempo (catat bayar / lunasi lebih awal); tanpa itu hanya yang jatuh tempo (dipakai pesan WA) |
 | POST | `/bayar/families/:id/link` (input) | Link bertoken 30 hari + teks pesan + `waUrl` (wa.me); link lama dicabut |
 | POST | `/bayar/payments` (input) | multipart: `familyId, invoiceIds (koma), amount (= total), paidAt, method TRANSFER|TUNAI, matched?, note?, file?` (bukti wajib untuk transfer). Terverifikasi langsung hanya bila pencatat punya `bayar.setujui` dan `matched=true` |
-| GET | `/bayar/payments?state=MENUNGGU|TERVERIFIKASI|DIBATALKAN` | Daftar sesuai scope |
+| GET | `/bayar/payments?state=MENUNGGU|TERVERIFIKASI|DIBATALKAN` | Daftar sesuai scope. `students` = nama lengkap santri dari tagihan yang dibayar (dipisah ` & `) |
 | POST | `/bayar/payments/:id/verify` (setujui) | Verifikasi |
 | POST | `/bayar/payments/:id/cancel` (setujui) | `{reason}` wajib; tolak (menunggu) atau batalkan (terverifikasi). Tidak dihapus |
 | GET | `/bayar/payments/:id/proof` | File bukti (dengan cek scope) |

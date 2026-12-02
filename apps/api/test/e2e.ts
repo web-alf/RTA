@@ -125,6 +125,27 @@ fd = new FormData(); fd.append('familyId', String(f2.id)); fd.append('invoiceIds
 r = await us('/bayar/payments', { method: 'POST', body: fd }); ok(r.s === 400, 'nominal tidak sama dengan tagihan ditolak');
 fd.set('amount', String(inv.reduce((a: number, i: any) => a + i.amount, 0))); fd.append('matched', 'true');
 r = await us('/bayar/payments', { method: 'POST', body: fd }); ok(r.s === 201 && r.j.state === 'MENUNGGU', 'tunai dicatat ustadzah → tetap menunggu verifikasi PJ');
+// daftar per santri: cari nama/ID santri, catat bayar hanya tagihan satu santri
+r = await us('/bayar/students'); ok(r.s === 200 && r.j.length > 0 && r.j.every((s: any) => s.branchName === 'Supriyadi' && s.nis && s.familyId && s.total > 0), `santri perlu ditagih (scope ustadzah): ${r.j.length}`);
+ok(!/subsid/i.test(JSON.stringify(r.j)), 'daftar per santri tanpa label subsidi');
+const paidFams = [fam.id, f2.id];
+const billedSib = (s: any) => r.j.some((o: any) => o.familyId === s.familyId && o.id !== s.id);
+const st1 = r.j.find((s: any) => billedSib(s) && !paidFams.includes(s.familyId)) ?? r.j.find((s: any) => !paidFams.includes(s.familyId));
+const st1Sib = billedSib(st1);
+ok(r.j.filter((o: any) => o.familyId === st1.familyId && o.id !== st1.id).every((o: any) => st1.siblings.includes(o.nickname || o.fullName.split(' ')[0])), 'saudara yang juga ditagih tercantum di daftar saudara');
+r = await us(`/bayar/students?q=${encodeURIComponent(st1.nis)}`); ok(r.j.length === 1 && r.j[0].id === st1.id, 'cari dengan ID santri');
+r = await us(`/bayar/students?q=${encodeURIComponent(st1.fullName.split(' ')[0].toLowerCase())}`); ok(r.j.some((s: any) => s.id === st1.id), 'cari dengan nama santri (tanpa huruf besar)');
+r = await us(`/bayar/families?q=${encodeURIComponent(st1.nis)}`); ok(r.j.some((f: any) => f.id === st1.familyId), 'daftar keluarga juga bisa dicari dengan ID santri');
+const famInv1 = (await pj(`/bayar/families/${st1.familyId}/invoices`)).j;
+const own1 = famInv1.filter((i: any) => i.studentId === st1.id);
+ok(own1.length === st1.count && own1.reduce((a: number, i: any) => a + i.amount, 0) === st1.total, 'tagihan santri cocok dengan baris daftar');
+fd = new FormData(); fd.append('familyId', String(st1.familyId)); fd.append('invoiceIds', own1.map((i: any) => i.id).join(',')); fd.append('amount', String(st1.total)); fd.append('paidAt', '2026-10-27'); fd.append('method', 'TUNAI'); fd.append('matched', 'true');
+r = await pj('/bayar/payments', { method: 'POST', body: fd }); ok(r.s === 201 && r.j.state === 'TERVERIFIKASI', 'catat bayar satu santri saja (PJ, langsung terverifikasi)');
+const pay1 = r.j.id;
+r = await us('/bayar/students'); ok(!r.j.some((s: any) => s.id === st1.id), 'santri yang lunas hilang dari daftar');
+if (st1Sib) ok(r.j.some((s: any) => s.familyId === st1.familyId), 'saudaranya tetap di daftar (tagihannya tidak ikut terbayar)');
+r = await pj('/bayar/payments?state=TERVERIFIKASI'); ok(r.j.find((p: any) => p.id === pay1)?.students === st1.fullName, 'riwayat menampilkan nama santri');
+r = await mn('/bayar/students'); ok(r.s === 200, 'manajer bisa melihat daftar bayar per santri');
 r = await mn('/bayar/families'); ok(r.s === 200, 'manajer bisa melihat daftar bayar');
 r = await mn(`/bayar/families/${fam.id}/link`, { method: 'POST' }); ok(r.s === 403, 'manajer tidak bisa kirim tagihan');
 
