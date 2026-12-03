@@ -1,10 +1,10 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useEffect, useRef, useState } from 'react';
-import { Download, Plus, Upload } from 'lucide-react';
+import { Download, Lock, Plus, SlidersHorizontal, Upload, X } from 'lucide-react';
 import { can, download, get, post, tgl } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { Alert, Avatar, Badge, Chips, Dialog, Empty, PageHeader, SearchBox } from '../components/ui';
+import { Alert, Avatar, Badge, Chips, Dialog, Drawer, Empty, PageHeader, SearchBox } from '../components/ui';
 import { useToast } from '../components/Toast';
 
 const LEVEL: Record<string, string> = {
@@ -12,6 +12,7 @@ const LEVEL: Record<string, string> = {
   JUZ29: 'Juz 29',
   JUZ28: 'Juz 28',
 };
+const GENDER: Record<string, string> = { L: 'Laki-laki', P: 'Perempuan' };
 const MASK = 'Disembunyikan';
 /** Jumlah santri per muat (infinite scroll); API membatasi maks. 100 */
 const SIZE = 50;
@@ -28,21 +29,34 @@ export default function Santri() {
   const [sp, setSp] = useSearchParams();
   const q = sp.get('q') ?? '',
     branchId = sp.get('branchId') ?? '',
-    status = sp.get('status') ?? '';
-  const set = (k: string, v: string) => {
+    status = sp.get('status') ?? '',
+    gender = sp.get('gender') ?? '',
+    level = sp.get('level') ?? '';
+  const setMany = (vals: Record<string, string>) => {
     const n = new URLSearchParams(sp);
-    v ? n.set(k, v) : n.delete(k);
+    for (const [k, v] of Object.entries(vals)) v ? n.set(k, v) : n.delete(k);
     n.delete('page'); // sisa tautan lama berhalaman
     setSp(n);
   };
+  const set = (k: string, v: string) => setMany({ [k]: v });
   const branches = useQuery({
     queryKey: ['branches'],
     queryFn: () => get('/branches'),
   });
+  const lockedBranches: string = user?.branchIds ? (branches.data ?? []).filter((b: any) => user.branchIds!.includes(b.id)).map((b: any) => b.name).join(', ') : '';
+  const branchName = (id: string) => branches.data?.find((b: any) => String(b.id) === id)?.name ?? 'Cabang';
+  const filterQs = `branchId=${branchId}&status=${status}&gender=${gender}&level=${level}`;
+  // filter lanjutan (cabang, kelamin, jenjang) di panel; status tetap chip di halaman
+  const active: [key: string, label: string][] = [
+    ...(!user?.branchIds && branchId ? [['branchId', branchName(branchId)] as [string, string]] : []),
+    ...(gender ? [['gender', GENDER[gender] ?? gender] as [string, string]] : []),
+    ...(level ? [['level', LEVEL[level] ?? level] as [string, string]] : []),
+  ];
+  const [filterOpen, setFilterOpen] = useState(false);
   // infinite scroll: halaman berikutnya dimuat saat penanda di bawah daftar terlihat
   const list = useInfiniteQuery({
-    queryKey: ['students', q, branchId, status],
-    queryFn: ({ pageParam }) => get(`/students?q=${encodeURIComponent(q)}&branchId=${branchId}&status=${status}&page=${pageParam}&size=${SIZE}`),
+    queryKey: ['students', q, branchId, status, gender, level],
+    queryFn: ({ pageParam }) => get(`/students?q=${encodeURIComponent(q)}&${filterQs}&page=${pageParam}&size=${SIZE}`),
     initialPageParam: 1,
     getNextPageParam: (last: any, all) => (all.length * SIZE < last.total ? all.length + 1 : undefined),
   });
@@ -58,7 +72,7 @@ export default function Santri() {
     return () => io.disconnect();
   }, [list.hasNextPage, list.isFetchingNextPage, list.isFetchNextPageError, rows.length]);
   // kembali dari detail santri: pulihkan posisi gulir (halaman yang sudah dimuat masih di cache)
-  const key = `${q}|${branchId}|${status}`;
+  const key = `${q}|${branchId}|${status}|${gender}|${level}`;
   const restored = useRef(false);
   const cachedAtMount = useRef(list.data !== undefined); // data baru (bukan kembali dari detail) mulai dari atas
   useEffect(() => {
@@ -73,7 +87,7 @@ export default function Santri() {
   const [imp, setImp] = useState(false);
   const [impResult, setImpResult] = useState<any>(null);
   const [file, setFile] = useState<File | null>(null);
-  const exportPdf = () => download(`/export/students.pdf?branchId=${branchId}&status=${status}`, 'santri.pdf');
+  const exportPdf = () => download(`/export/students.pdf?${filterQs}`, 'santri.pdf');
   const doImport = async (dryRun: boolean) => {
     if (!file) return;
     const fd = new FormData();
@@ -122,9 +136,9 @@ export default function Santri() {
         }
       />
       <div className="space-y-3 mb-4">
-        <div className="flex flex-col md:flex-row gap-3">
+        <div className="flex gap-3">
           <form
-            className="md:w-80"
+            className="flex-1 min-w-0 md:flex-none md:w-80"
             onSubmit={(e) => {
               e.preventDefault();
               set('q', term);
@@ -139,17 +153,37 @@ export default function Santri() {
               placeholder="Cari nama atau nomor induk"
             />
           </form>
-          {!user?.branchIds && (
-            <select className="input !h-11 md:!w-auto !rounded-full mt " value={branchId} onChange={(e) => set('branchId', e.target.value)} aria-label="Filter cabang">
-              <option value="">Semua cabang</option>
-              {branches.data?.map((b: any) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
+          <button
+            type="button"
+            className={`${active.length ? 'btn-primary' : 'btn-secondary'} !h-12 md:!h-11 shrink-0`}
+            onClick={() => setFilterOpen(true)}
+            aria-label={active.length ? `Filter, ${active.length} aktif` : 'Filter'}
+          >
+            <SlidersHorizontal size={16} aria-hidden />
+            <span className="hidden sm:inline">Filter</span>
+            {active.length > 0 && <span className="min-w-5 h-5 px-1 rounded-full bg-white text-brand-700 text-xs inline-flex items-center justify-center">{active.length}</span>}
+          </button>
+          {lockedBranches && (
+            <span className="hidden md:inline-flex items-center gap-1.5 h-11 px-4 rounded-full bg-n-100 text-n-700 text-sm font-semibold">
+              <Lock size={14} aria-hidden /> {lockedBranches}
+            </span>
           )}
         </div>
+        {active.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            {active.map(([k, label]) => (
+              <span key={k} className="inline-flex items-center gap-1 h-9 pl-3.5 pr-1 rounded-full bg-brand-100 text-brand-800 text-[13px] font-bold">
+                {label}
+                <button type="button" className="w-7 h-7 rounded-full inline-flex items-center justify-center hover:bg-brand-200" onClick={() => set(k, '')} aria-label={`Hapus filter ${label}`}>
+                  <X size={14} aria-hidden />
+                </button>
+              </span>
+            ))}
+            <button type="button" className="btn-text !h-9" onClick={() => setMany({ branchId: '', gender: '', level: '' })}>
+              Hapus semua
+            </button>
+          </div>
+        )}
         <Chips
           label="Filter status"
           value={status}
@@ -164,7 +198,8 @@ export default function Santri() {
         />
       </div>
       <div className="card">
-        <div className="hidden md:block overflow-x-auto">
+        {/* satu tabel untuk semua ukuran layar; di HP & tablet digeser dengan jari, kolom Nama tetap di kiri */}
+        <div className="overflow-x-auto">
           <table className="w-full min-w-max text-sm">
             <thead>
               <tr>
@@ -198,10 +233,16 @@ export default function Santri() {
                 <tr key={s.id} className="group hover:bg-brand-50 whitespace-nowrap">
                   <td className="td pl-5 num">{s.nis}</td>
                   <td className="td sticky left-0 z-10 bg-white group-hover:bg-brand-50">
-                    {/* nama panjang dipotong "…" agar kolom tidak melebar; nama lengkap di title & halaman detail */}
-                    <Link to={`/santri/${s.id}`} className="flex items-center gap-3" title={s.fullName}>
-                      <Avatar name={s.fullName} />
-                      <span className="font-semibold text-n-900 block max-w-[210px] truncate">{s.fullName}</span>
+                    {/* nama panjang dipotong "…" agar kolom tidak melebar; nama lengkap di title & halaman detail.
+                        HP: avatar & nama dirampingkan agar kolom yang digeser tetap lega */}
+                    <Link to={`/santri/${s.id}`} className="flex items-center gap-2 md:gap-3 min-h-[44px]" title={s.fullName}>
+                      <span className="md:hidden">
+                        <Avatar name={s.fullName} size={32} />
+                      </span>
+                      <span className="hidden md:block">
+                        <Avatar name={s.fullName} />
+                      </span>
+                      <span className="font-semibold text-n-900 block max-w-[120px] md:max-w-[210px] truncate">{s.fullName}</span>
                     </Link>
                   </td>
                   <td className="td">{s.gender === 'L' ? 'Laki-laki' : 'Perempuan'}</td>
@@ -229,21 +270,6 @@ export default function Santri() {
               ))}
             </tbody>
           </table>
-        </div>
-        <div className="md:hidden p-4 space-y-3">
-          {rows.map((s: any) => (
-            <Link key={s.id} to={`/santri/${s.id}`} className="card flex items-center gap-3 px-4 min-h-[72px]">
-              <Avatar name={s.fullName} />
-              <div className="flex-1 min-w-0">
-                <div className="font-bold text-sm truncate">{s.fullName}</div>
-                <div className="text-xs text-n-600 truncate">
-                  {s.nis} · {s.branchName} {LEVEL[s.level] ?? s.className}
-                </div>
-                <div className="text-xs text-n-600 truncate">Wali: {[s.fatherName, s.motherName].filter(Boolean).join(' & ') || '—'}</div>
-              </div>
-              <Badge status={s.status} />
-            </Link>
-          ))}
         </div>
         {list.isPending && <div className="text-sm text-n-600 p-5">Memuat…</div>}
         {list.data && !rows.length && (
@@ -342,6 +368,78 @@ export default function Santri() {
             ))}
         </div>
       </Dialog>
+      {filterOpen && (
+        <FilterPanel
+          initial={{ branchId: user?.branchIds ? '' : branchId, gender, level }}
+          q={q}
+          status={status}
+          branches={user?.branchIds ? null : branches.data ?? []}
+          lockedBranches={lockedBranches}
+          onClose={() => setFilterOpen(false)}
+          onApply={(v) => {
+            setMany(v);
+            setFilterOpen(false);
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+type Filter = { branchId: string; gender: string; level: string };
+
+/** Panel filter santri: pilihan disiapkan dulu (draf), baru berlaku saat "Tampilkan". Tombol menampilkan jumlah hasil dari server. */
+function FilterPanel({ initial, q, status, branches, lockedBranches, onClose, onApply }: {
+  initial: Filter; q: string; status: string; branches: any[] | null; lockedBranches: string; onClose: () => void; onApply: (v: Filter) => void;
+}) {
+  const [d, setD] = useState<Filter>(initial);
+  const preview = useQuery({
+    queryKey: ['students-count', q, status, d],
+    queryFn: () => get(`/students?q=${encodeURIComponent(q)}&branchId=${d.branchId}&status=${status}&gender=${d.gender}&level=${d.level}&size=1`),
+    placeholderData: (prev: any) => prev,
+  });
+  const group = (key: keyof Filter, label: string, items: [string, string][]) => (
+    <div>
+      <div className="label">{label}</div>
+      <div role="group" aria-label={label} className="flex flex-wrap gap-2">
+        {items.map(([v, l]) => (
+          <button key={v} type="button" aria-pressed={d[key] === v} onClick={() => setD({ ...d, [key]: v })} className={`${d[key] === v ? 'chip-on' : 'chip-off'} !h-11`}>
+            {l}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+  const total: number | undefined = preview.data?.total;
+  return (
+    <Drawer
+      open
+      onClose={onClose}
+      title="Filter santri"
+      sub={status ? 'Filter status di halaman tetap berlaku.' : undefined}
+      footer={
+        <div className="flex gap-3">
+          <button type="button" className="btn-text !h-12 flex-1" onClick={() => setD({ branchId: '', gender: '', level: '' })}>
+            Atur ulang
+          </button>
+          <button type="button" className="btn-primary !h-12 flex-[2]" onClick={() => onApply(d)}>
+            {total == null ? 'Tampilkan' : `Tampilkan ${total} santri`}
+          </button>
+        </div>
+      }
+    >
+      {branches ? (
+        group('branchId', 'Cabang', [['', 'Semua cabang'], ...branches.map((b: any) => [String(b.id), b.name] as [string, string])])
+      ) : (
+        <div>
+          <div className="label">Cabang</div>
+          <span className="inline-flex items-center gap-1.5 h-11 px-4 rounded-full bg-n-100 text-n-700 text-sm font-semibold">
+            <Lock size={14} aria-hidden /> {lockedBranches || 'Cabang Anda'}
+          </span>
+        </div>
+      )}
+      {group('gender', 'Jenis kelamin', [['', 'Semua'], ['L', 'Laki-laki'], ['P', 'Perempuan']])}
+      {group('level', 'Jenjang', [['', 'Semua jenjang'], ...Object.entries(LEVEL)])}
+    </Drawer>
   );
 }

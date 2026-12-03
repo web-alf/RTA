@@ -1,10 +1,10 @@
 import { FormEvent, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
 import { useAuth } from '../lib/auth';
 import { Alert, Field, PasswordInput } from '../components/ui';
 
 export default function Login() {
-  const { login } = useAuth();
+  const { login, user, loading } = useAuth();
   const nav = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -23,6 +23,9 @@ export default function Login() {
       setBusy(false);
     }
   };
+  // Sesi masih berlaku (cookie refresh dipulihkan AuthProvider): jangan minta login ulang, langsung masuk.
+  if (loading) return <div className="min-h-screen flex items-center justify-center text-sm text-n-600">Memuat…</div>;
+  if (user) return <Navigate to={user.mustChangePassword ? '/ganti-password' : '/'} replace />;
   return (
     <div className="min-h-screen grid md:grid-cols-2 bg-white">
       <section className="relative overflow-hidden bg-brand-50 px-6 py-8 md:p-14 flex flex-col justify-between gap-10 min-h-[220px]">

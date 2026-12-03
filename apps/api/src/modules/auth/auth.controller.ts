@@ -21,7 +21,7 @@ export class AuthController {
   @Public() @Post('login') @HttpCode(200)
   @Throttle({ default: { limit: 10, ttl: 60_000 } }) // batas per IP: 10 percobaan / menit
   async login(@Body() dto: LoginDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    const r = await this.auth.login(dto.email, dto.password, meta(req));
+    const r = await this.auth.login(dto.email, dto.password, meta(req), req.cookies?.[COOKIE]);
     res.cookie(COOKIE, r.refreshToken, cookieOpts());
     return { user: r.user, accessToken: r.accessToken };
   }

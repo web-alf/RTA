@@ -66,6 +66,9 @@ Punya semua akses di semua cabang.
 
 Hanya melihat cabang yang ditugaskan.
 
+### Cari & saring santri
+Menu **Santri**: ketik nama atau ID di kotak pencarian. Tombol **Filter** membuka panel **Cabang** (khusus PJ; ustadzah melihat 🔒 cabangnya), **Jenis kelamin**, dan **Jenjang** (Juz 30/29/28); tombol bawah menunjukkan jumlah santri yang akan tampil, klik untuk menerapkan. Filter aktif tampil sebagai label di bawah pencarian (✕ untuk menghapus satu, **Hapus semua** untuk semuanya) dan angkanya muncul di tombol Filter. Chip status (Aktif, Cuti, …) tetap di halaman. **Ekspor PDF** mengikuti semua filter yang sedang aktif. Daftar santri berupa tabel di semua perangkat; di HP & tablet geser tabel ke kiri/kanan dengan jari untuk melihat kolom lain (kolom Nama tetap terlihat). Ketuk nama untuk membuka data lengkap santri.
+
 ### Tambah santri (4 langkah)
 1. **Keluarga**: ketik no. WA orang tua → **Cek**.
    - Sudah terdaftar di cabang Anda → data keluarga dipakai ulang (kakak-adik).

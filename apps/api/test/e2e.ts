@@ -19,8 +19,8 @@ async function fetch429(url: string, init: any = {}, tries = 6): Promise<Respons
     await new Promise((res) => setTimeout(res, wait * 1000));
   }
 }
-async function rawLogin(email: string, password: string, ua = 'rta-e2e') {
-  const r = await fetch429(B + '/auth/login', { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': ua }, body: JSON.stringify({ email, password }) });
+async function rawLogin(email: string, password: string, ua = 'rta-e2e', cookie?: string) {
+  const r = await fetch429(B + '/auth/login', { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': ua, ...(cookie ? { cookie } : {}) }, body: JSON.stringify({ email, password }) });
   return { r, j: (await r.json()) as any, cookie: (r.headers.get('set-cookie') || '').split(';')[0] };
 }
 /** Login dengan TEST_PW; bila belum pernah, login dengan password seed lalu ganti (sesi dari ganti password dipakai langsung: hemat kuota login 10/menit). */
@@ -225,6 +225,18 @@ r = await ug('/students?size=100'); const gnkAll = (await pj(`/students?branchId
 ok(r.s === 200 && r.j.total === gnkAll && gnkAll > 0 && r.j.rows.every((x: any) => x.branchName === 'Genuk'), `ustadzah Genuk melihat semua santri Genuk dari data yang sama dengan PJ (${r.j.total})`);
 r = await pj(`/students?branchId=${gnk.id}&status=AKTIF`); const cnt = r.j.counts;
 ok(cnt[''] === gnkAll && cnt.AKTIF === r.j.total && cnt.AKTIF + cnt.CUTI + cnt.INDENT + cnt.KELUAR === cnt[''], `jumlah per tab status sesuai filter cabang, tidak terpengaruh filter status ${JSON.stringify(cnt)}`);
+{
+  const L = (await pj(`/students?branchId=${gnk.id}&gender=L&size=100`)).j, P = (await pj(`/students?branchId=${gnk.id}&gender=P&size=100`)).j;
+  ok(L.total + P.total === gnkAll && L.rows.every((x: any) => x.gender === 'L') && P.rows.every((x: any) => x.gender === 'P'), `filter jenis kelamin: L ${L.total} + P ${P.total} = ${gnkAll}`);
+  const lv = await Promise.all(['JUZ30', 'JUZ29', 'JUZ28'].map(async (v) => (await pj(`/students?branchId=${gnk.id}&level=${v}&size=100`)).j));
+  ok(lv.reduce((a, x) => a + x.total, 0) === gnkAll && lv.every((x, i) => x.rows.every((s: any) => s.level === ['JUZ30', 'JUZ29', 'JUZ28'][i])), `filter jenjang: ${lv.map((x) => x.total).join(' + ')} = ${gnkAll}`);
+  const both = (await pj(`/students?branchId=${gnk.id}&gender=P&level=JUZ30&status=AKTIF`)).j;
+  ok(both.rows.every((x: any) => x.gender === 'P' && x.level === 'JUZ30' && x.status === 'AKTIF') && both.counts.AKTIF === both.total, 'filter kelamin + jenjang + status bisa digabung, jumlah per tab ikut filter');
+  r = await pj(`/students?branchId=${gnk.id}&gender=X&level=JUZ99`); ok(r.s === 200 && r.j.total === gnkAll, 'nilai filter tidak dikenal diabaikan (dianggap semua)');
+  const spyId = (await pj('/branches')).j.find((b: any) => b.name === 'Supriyadi').id;
+  r = await ug(`/students?branchId=${spyId}&gender=P`); ok(r.s === 200 && r.j.total === 0, 'ustadzah Genuk memilih cabang lain + filter kelamin → tetap kosong (scope cabang)');
+  r = await pj(`/export/students.pdf?branchId=${gnk.id}&gender=P&level=JUZ30`); ok(r.s === 200, 'ekspor PDF menerima filter kelamin & jenjang');
+}
 
 console.log('Hapus akun (daftar hapus 30 hari)');
 const ugId = (await ug('/auth/me')).j.id; const pjId = (await pj('/auth/me')).j.id;
@@ -711,6 +723,16 @@ r = await pj2('/auth/profile', { method: 'PATCH', body: JSON.stringify({ phone: 
 r = await pj2('/auth/prefs', { method: 'PATCH', body: JSON.stringify({ textSize: 'besar', hack: 1 }) }); ok(r.s === 200, 'preferensi disimpan');
 r = await pj2('/auth/sessions'); ok(r.s === 200 && r.j.some((x: any) => x.current) && r.j.length >= 2, `perangkat aktif: ${r.j.length}, satu ditandai "perangkat ini"`);
 const other = r.j.find((x: any) => !x.current); r = await pj2(`/auth/sessions/${other.id}/revoke`, { method: 'POST' }); ok(r.s === 200, 'keluarkan perangkat lain');
+{ // login ulang dari browser yang masih punya sesi: sesi lama dicabut, tidak menumpuk; login gagal tidak mencabut apa pun
+  const refreshWith = (c: string) => fetch429(B + '/auth/refresh', { method: 'POST', headers: { cookie: c } });
+  const cookieOf = (res: Response) => (res.headers.get('set-cookie') || '').split(';')[0];
+  const bad = await rawLogin('pj@rta.local', 'salah-password', 'rta-e2e', pjs.cookie); ok(bad.r.status === 401, 'login password salah ditolak');
+  const rf1 = await refreshWith(pjs.cookie); ok(rf1.status === 200, 'login gagal tidak mencabut sesi yang sedang berjalan');
+  const c1 = cookieOf(rf1);
+  const again = await rawLogin('pj@rta.local', TEST_PW, 'rta-e2e', c1); ok(again.r.status === 200 && !!again.cookie && again.cookie !== c1, 'login ulang dengan cookie sesi lama berhasil');
+  ok((await refreshWith(c1)).status === 401, 'cookie sesi lama dicabut setelah login ulang (refresh ditolak)');
+  ok((await refreshWith(again.cookie)).status === 200, 'cookie sesi baru berlaku');
+}
 r = await us('/dashboard'); ok(r.s === 200 && r.j.keuangan && r.j.hafalan.perClass.length === 2, `dashboard ustadzah: keuangan + ${r.j.hafalan.perClass.length} kelas hafalan, belum input ${r.j.hafalan.belumInputPekanIni}`);
 ok(r.j.perBranch.every((b: any) => b.branchName === 'Supriyadi') && r.j.santri.putra + r.j.santri.putri === r.j.santri.aktif && Array.isArray(r.j.tindakan.requests) && typeof r.j.tindakan.count.mutasi === "number",
   `dashboard ustadzah hanya cabang Supriyadi; putra ${r.j.santri.putra} + putri ${r.j.santri.putri} = aktif`);

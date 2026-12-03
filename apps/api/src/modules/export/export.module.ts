@@ -5,6 +5,7 @@ import { Db } from '../../db/db.module';
 import { CurrentUser, Perm } from '../../common/auth';
 import type { AuthUser } from '../../common/auth';
 import { canSeeSensitive } from '../../common/mask';
+import { pickGender, pickLevel } from '../students/students.service';
 
 const LEVEL: Record<string, string> = { JUZ30: 'Juz 30', JUZ29: 'Juz 29', JUZ28: 'Juz 28' };
 
@@ -13,14 +14,16 @@ export class ExportService {
   constructor(private db: Db) {}
 
   /** PDF daftar santri (kolom = spreadsheet data santri) sesuai scope; kolom sensitif hanya untuk role yang berhak. Setiap ekspor dicatat. */
-  async studentsPdf(user: AuthUser, res: Response, branchId?: number, status?: string) {
+  async studentsPdf(user: AuthUser, res: Response, branchId?: number, status?: string, gender?: string, level?: string) {
+    const g = pickGender(gender), lv = pickLevel(level);
     const rows = await this.db.many(
       `SELECT s.nis, s.full_name AS name, s.gender, s.birth_place AS "birthPlace", s.birth_date AS "birthDate", b.name AS branch, c.level, s.join_date AS "joinDate", s.status,
               s.registration_note AS "regNote", s.subsidy_label AS subsidy, f.father_name AS father, f.mother_name AS mother, f.wa_phone AS wa, f.address, f.father_job AS "fatherJob", f.mother_job AS "motherJob"
        FROM students s JOIN branches b ON b.id = s.branch_id JOIN classes c ON c.id = s.class_id JOIN families f ON f.id = s.family_id
        WHERE ($1::int[] IS NULL OR s.branch_id = ANY($1)) AND ($2::int IS NULL OR s.branch_id = $2) AND ($3::text IS NULL OR s.status = $3)
-       ORDER BY b.name, s.full_name`, [user.branchIds, branchId ? Number(branchId) : null, status || null]);
-    await this.db.exec('INSERT INTO export_logs(user_id, report, filters) VALUES ($1,$2,$3)', [user.id, 'santri_pdf', JSON.stringify({ branchId, status })]);
+         AND ($4::text IS NULL OR s.gender = $4) AND ($5::text IS NULL OR c.level = $5)
+       ORDER BY b.name, s.full_name`, [user.branchIds, branchId ? Number(branchId) : null, status || null, g, lv]);
+    await this.db.exec('INSERT INTO export_logs(user_id, report, filters) VALUES ($1,$2,$3)', [user.id, 'santri_pdf', JSON.stringify({ branchId, status, gender: g, level: lv })]);
     const sensitive = canSeeSensitive(user);
     const d = (v?: string) => (v ? `${v.slice(8, 10)}/${v.slice(5, 7)}/${v.slice(0, 4)}` : '');
     // [judul, lebar relatif, nilai, sensitif]
@@ -61,7 +64,7 @@ export class ExportService {
 @Controller('export')
 export class ExportController {
   constructor(private s: ExportService) {}
-  @Get('students.pdf') @Perm('santri.ekspor') students(@CurrentUser() u: AuthUser, @Res() res: Response, @Query('branchId') b?: number, @Query('status') st?: string) { return this.s.studentsPdf(u, res, b, st); }
+  @Get('students.pdf') @Perm('santri.ekspor') students(@CurrentUser() u: AuthUser, @Res() res: Response, @Query('branchId') b?: number, @Query('status') st?: string, @Query('gender') g?: string, @Query('level') lv?: string) { return this.s.studentsPdf(u, res, b, st, g, lv); }
 }
 
 @Module({ controllers: [ExportController], providers: [ExportService] })

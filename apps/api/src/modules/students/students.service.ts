@@ -29,6 +29,9 @@ export type NewStudent = Omit<StudentDto, 'status' | 'birthPlace' | 'birthDate' 
 };
 /** Format ID santri resmi: RTA-<kode cabang>-<urut, min. 3 digit>. */
 export const NIS_RULE = /^RTA-([A-Z]+)-(\d{3,})$/;
+/** Filter daftar santri: nilai di luar daftar diabaikan (dianggap "semua"). Dipakai juga ekspor PDF. */
+export const pickGender = (v?: string) => (v === 'L' || v === 'P' ? v : null);
+export const pickLevel = (v?: string) => (v === 'JUZ30' || v === 'JUZ29' || v === 'JUZ28' ? v : null);
 const LIST_COLS = `s.id, s.nis, s.full_name AS "fullName", s.nickname, s.gender, s.birth_place AS "birthPlace", s.birth_date AS "birthDate",
   s.branch_id AS "branchId", b.name AS "branchName", s.class_id AS "classId", c.level, c.name AS "className", s.join_date AS "joinDate", s.status,
   s.registration_note AS "registrationNote", s.subsidy_label AS "subsidyLabel", s.family_id AS "familyId", f.father_name AS "fatherName", f.mother_name AS "motherName",
@@ -68,21 +71,23 @@ export class StudentsService {
     return nis;
   }
 
-  async list(user: AuthUser, p: { q?: string; branchId?: number; classId?: number; status?: string; page?: number; size?: number }) {
+  async list(user: AuthUser, p: { q?: string; branchId?: number; classId?: number; status?: string; gender?: string; level?: string; page?: number; size?: number }) {
     const size = Math.min(Number(p.size ?? 25), 100),
       page = Math.max(Number(p.page ?? 1), 1);
-    const params = [user.branchIds, p.branchId ? Number(p.branchId) : null, p.classId ? Number(p.classId) : null, p.status || null, p.q ? `%${p.q}%` : null];
+    const params = [user.branchIds, p.branchId ? Number(p.branchId) : null, p.classId ? Number(p.classId) : null, p.status || null, p.q ? `%${p.q}%` : null,
+      pickGender(p.gender), pickLevel(p.level)];
     const where = `WHERE ${SCOPE} AND ($2::int IS NULL OR s.branch_id = $2) AND ($3::int IS NULL OR s.class_id = $3) AND ($4::text IS NULL OR s.status = $4)
-                   AND ($5::text IS NULL OR s.full_name ILIKE $5 OR s.nis ILIKE $5 OR s.legacy_nis ILIKE $5)`;
+                   AND ($5::text IS NULL OR s.full_name ILIKE $5 OR s.nis ILIKE $5 OR s.legacy_nis ILIKE $5)
+                   AND ($6::text IS NULL OR s.gender = $6) AND ($7::text IS NULL OR s.class_id IN (SELECT id FROM classes WHERE level = $7))`;
     const rows = await this.db.many(
       `SELECT ${LIST_COLS}
        FROM students s JOIN branches b ON b.id = s.branch_id JOIN classes c ON c.id = s.class_id JOIN families f ON f.id = s.family_id
-       ${where} ORDER BY s.full_name LIMIT $6 OFFSET $7`,
+       ${where} ORDER BY s.full_name LIMIT $8 OFFSET $9`,
       [...params, size, (page - 1) * size],
     );
     const t = await this.db.one(`SELECT COUNT(*)::int AS total FROM students s ${where}`, params);
     // jumlah per status untuk tab (filter lain tetap berlaku, filter status diabaikan)
-    const byStatus = await this.db.many(`SELECT s.status, COUNT(*)::int AS n FROM students s ${where} GROUP BY s.status`, [params[0], params[1], params[2], null, params[4]]);
+    const byStatus = await this.db.many(`SELECT s.status, COUNT(*)::int AS n FROM students s ${where} GROUP BY s.status`, params.map((v, i) => (i === 3 ? null : v)));
     const counts: Record<string, number> = { '': 0, AKTIF: 0, CUTI: 0, INDENT: 0, KELUAR: 0 };
     for (const r of byStatus) {
       counts[r.status] = r.n;

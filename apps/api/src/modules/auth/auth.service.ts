@@ -20,8 +20,12 @@ export class AuthService {
     private audit: AuditService,
   ) {}
 
-  /** Login: gagal 3x → tunggu 5 menit; gagal 5x → kunci 5 jam. Pesan error selalu umum. */
-  async login(email: string, password: string, meta: { ua?: string; ip?: string } = {}) {
+  /**
+   * Login: gagal 3x → tunggu 5 menit; gagal 5x → kunci 5 jam. Pesan error selalu umum.
+   * previousRaw = cookie refresh yang masih dibawa browser ini: dicabut setelah login berhasil agar sesi lama tidak menumpuk
+   * (cookie-nya tertimpa sesi baru, jadi tidak bisa dipakai lagi dari browser ini). Login gagal tidak mencabut apa pun.
+   */
+  async login(email: string, password: string, meta: { ua?: string; ip?: string } = {}, previousRaw?: string) {
     const u = await this.db.one('SELECT * FROM users WHERE email = $1', [email.toLowerCase()]);
     const generic = new UnauthorizedException('Email atau password salah');
     if (!u || !u.is_active) throw generic;
@@ -38,6 +42,7 @@ export class AuthService {
       throw generic;
     }
     await this.db.exec('UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE id = $1', [u.id]);
+    await this.logout(previousRaw);
     await this.audit.log(u.id, 'login', 'user', u.id);
     const user = await this.buildAuthUser(u.id);
     return { user, accessToken: await this.signAccess(user), refreshToken: await this.issueRefresh(u.id, null, meta) };
@@ -101,10 +106,7 @@ export class AuthService {
   async changePassword(userId: number, oldPassword: string, newPassword: string) {
     const u = await this.db.one('SELECT password_hash FROM users WHERE id = $1', [userId]);
     if (!u || !(await verifyPassword(oldPassword, u.password_hash))) throw new ForbiddenException('Password lama salah');
-    await this.db.exec('UPDATE users SET password_hash = $2, must_change_password = false, password_changed_at = now() WHERE id = $1', [
-      userId,
-      await hashPassword(newPassword),
-    ]);
+    await this.db.exec('UPDATE users SET password_hash = $2, must_change_password = false, password_changed_at = now() WHERE id = $1', [userId, await hashPassword(newPassword)]);
     await this.db.exec('UPDATE refresh_tokens SET revoked = true WHERE user_id = $1', [userId]);
     await this.audit.log(userId, 'ganti_password', 'user', userId);
   }
