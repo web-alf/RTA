@@ -29,6 +29,8 @@ export function addMonthsKeepDay(ymd: string, n: number) {
   return `${t.getUTCFullYear()}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}`;
 }
 const BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+/** 'YYYY-MM-DD' → '12 Desember 2026' (untuk teks notifikasi/pesan) */
+export function dateLabel(ymd: string) { const [y, m, d] = String(ymd).slice(0, 10).split('-').map(Number); return `${d} ${BULAN[m - 1]} ${y}`; }
 export function monthLabel(ym01: string) { const [y, m] = ym01.split('-').map(Number); return `${BULAN[m - 1]} ${y}`; }
 /** Tahun pembelajaran dimulai bulan startM (menu Pengaturan; bawaan Juli). Mengembalikan tgl mulai 'YYYY-MM-01'. */
 export function academicYearStart(startM = 7, d = new Date()) {

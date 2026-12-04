@@ -52,7 +52,7 @@ bun run cron                            # penjadwal sekali jalan (SPP + hapus ak
 
 ```
 apps/api/
-  sql/NNN_*.sql            migrasi berurutan (001 Fase 1, 002 Fase 2/3, 003 keterangan pendaftaran, 004 gabung Admin→PJ + role WALI, 005 ID santri RTA-<cabang>-NNN, 006 hapus akun 30 hari, 007 tabel settings, 008 master subsidi, 009 ganti nama Saudara, 010 agenda, 011 cicilan pendaftaran, 012 rekening per cabang, 013 kas, 014 absensi, 015 kolom opsional impor: lahir & data keluarga boleh NULL, 016 join_date NULL = santri lama, 017 link LPS untuk wali) — JANGAN ubah file yang sudah rilis, buat file baru
+  sql/NNN_*.sql            migrasi berurutan (001 Fase 1, 002 Fase 2/3, 003 keterangan pendaftaran, 004 gabung Admin→PJ + role WALI, 005 ID santri RTA-<cabang>-NNN, 006 hapus akun 30 hari, 007 tabel settings, 008 master subsidi, 009 ganti nama Saudara, 010 agenda, 011 cicilan pendaftaran, 012 rekening per cabang, 013 kas, 014 absensi, 015 kolom opsional impor: lahir & data keluarga boleh NULL, 016 join_date NULL = santri lama, 017 link LPS untuk wali, 018 notifikasi + persetujuan rekening cabang) — JANGAN ubah file yang sudah rilis, buat file baru
   scripts/migrate.ts       runner migrasi · scripts/create-admin.ts (akun PJ pertama di produksi) · scripts/cron.ts (penjadwal sekali jalan untuk Cron Job)
   assets/lps/              template gambar + font Nunito (OFL) untuk PDF LPS; renderer di src/modules/lps/lps-pdf.ts (koordinat piksel template)
   tsconfig.build.json      build ke dist/ (CommonJS, tanpa tipe Bun) untuk hosting Node
@@ -76,7 +76,8 @@ apps/api/
                            agenda (menu Agenda; branch_id NULL = semua cabang; batal dengan alasan, tidak dihapus),
                            registration (menu Pendaftaran: daftar & skema cicilan biaya pendaftaran; pakai BillingService.invoicesSql),
                            kas (menu Kas: katalog barang & stok per cabang, penjualan, pengeluaran + persetujuan, laporan PDF),
-                           absensi (menu Absensi: kehadiran harian H/I/S/A per kelas, rekap bulanan, kabari wali via WA)
+                           absensi (menu Absensi: kehadiran harian H/I/S/A per kelas, rekap bulanan, kabari wali via WA),
+                           notifications (global: NotificationsService.toUsers/toPerm/resolve; /notifications milik pengguna sendiri; lonceng di Layout)
   test/e2e.ts
 apps/web/src/
   main.tsx                 rute; /login dan /bayar/:token publik, sisanya di dalam <Layout/>
@@ -122,13 +123,13 @@ apps/web/src/
 - **Cicilan pendaftaran**: satu cicilan = satu tagihan `PENDAFTARAN` (`installment_no/total`, `due_date`), dibuat lewat `/registrations/:id/plan` (tagihan lama di-void). Status TERJADWAL/TUNGGAKAN per jatuh tempo diturunkan di `INVOICE_STATUS_SQL`; jangan membuat jalur bayar sebagian.
 - **Pembukuan terpisah**: menu SPP = tagihan `SPP` + `DAFTAR_ULANG` (`SPP_MENU_TYPES` di billing), menu Pendaftaran = `PENDAFTARAN`, menu Kas = penjualan barang (termasuk pelunasan tagihan `BARANG`) − pengeluaran. Jangan menjumlahkan uang menu lain ke Kas. Ekspor Excel/PDF lewat `common/report.ts` (`sendXlsx`, `sendPdf`), dicatat di `export_logs`.
 - **Kas**: Stok = `SUM(stock_moves.delta)` per barang per cabang (jangan simpan angka stok); ubah stok selalu lewat `stock_moves` dengan `pg_advisory_xact_lock(hashtext('stok'), branch_id)`. Jual "Tagihkan ke wali" = tagihan `BARANG` (dikecualikan dari indeks unik `invoice_unique_idx`, jadi `ON CONFLICT` tagihan lain memakai `WHERE voided_at IS NULL AND type <> 'BARANG'`). Pengeluaran tanpa `kas.setujui` → MENUNGGU. Kategori/barang dinonaktifkan, tidak dihapus.
-- **Pembayaran**: nominal harus sama dengan tagihan yang dipilih (bayar sebagian belum didukung). Hanya pengguna dengan `bayar.setujui` (PJ) yang bisa memverifikasi; entri ustadzah selalu `MENUNGGU`. Tolak/batal wajib alasan; tidak dihapus.
+- **Pembayaran**: setiap pembayaran baru, verifikasi, tolak, dan batal wajib lewat `notifyPayment()` di dalam transaksinya (tanpa nominal di teks notifikasi). Nominal harus sama dengan tagihan yang dipilih (bayar sebagian belum didukung). Hanya pengguna dengan `bayar.setujui` (PJ) yang bisa memverifikasi; entri ustadzah selalu `MENUNGGU`. Tolak/batal wajib alasan; tidak dihapus.
 - **Link wali**: token acak, disimpan sebagai hash SHA-256, berlaku `linkDays` hari (bawaan 30), link lama dicabut saat link baru dibuat. Berlaku sama untuk link tagihan (`payment_links`, `/bayar/:token`) dan link LPS (`lps_links`, `/laporan/:token`, hanya LPS TERBIT, kirim hanya PJ/ustadzah karena memakai no. WA wali).
-- **Rekening transfer per cabang** (`branches.bank_*`, `SettingsService.banks()`): PJ mengubah semua, ustadzah hanya cabangnya (`pengaturan.input`, scope cabang). Kosong = rekening bawaan yayasan (`SETTING_DEFAULTS.bank*`). Halaman wali menampilkan rekening cabang dari tagihannya.
+- **Rekening transfer per cabang** (`branches.bank_*`, `SettingsService.banks()`): PJ (`pengaturan.setujui`) mengubah langsung semua cabang; ustadzah (`pengaturan.input`, scope cabang) hanya **mengajukan** (`bank_change_requests`, satu MENUNGGU per cabang) dan baru berlaku setelah PJ menyetujui. Setiap pengajuan/keputusan/perubahan wajib membuat notifikasi lewat `NotificationsService` di dalam transaksinya; isi notifikasi memasking no. rekening (`maskAccount`). Kosong = rekening bawaan yayasan (`SETTING_DEFAULTS.bank*`). Halaman wali menampilkan rekening cabang dari tagihannya.
 - **Pengaturan**: nilai bisnis yang bisa diubah PJ (biaya daftar ulang, bulan mulai tahun ajaran, masa link, template WA) dibaca lewat `SettingsService.get()`. **Jangan** menulis nilai tetap atau `process.env` baru untuk aturan bisnis; tambahkan kunci ke `SETTING_DEFAULTS`. Tarif per cabang tetap di `branches`.
 - **LPS**: DRAFT → DIPERIKSA → DISETUJUI → TERBIT; revisi kembali ke DRAFT dengan catatan. Diisi PJ; ustadzah hanya baca & unduh yang terbit. Aspek: BTQ, Tahsin, Adab, Doa harian; nilai: Sangat baik / Baik / Perlu latihan.
 - **ID santri**: `RTA-<kode cabang pendaftaran>-<urut per cabang, 3 digit>` (mis. `RTA-GNK-001`), dibuat di `StudentsService.nextNis` dengan advisory lock per cabang; impor data lama memakai ID dari file (`useNis`, wajib format sama); **tidak berubah saat mutasi**. Data hasil impor boleh tanpa tempat/tgl lahir, nama orang tua, no. WA, alamat: label keluarga di SQL lewat `FAMILY_LABEL()`, jangan `f.father_name` mentah. ID lama di `legacy_nis`.
-- **Pengajuan keluar/mutasi**: entitas terpisah dari status; selama MENUNGGU santri tetap Aktif di cabang asal; satu pengajuan menunggu per santri; cabang/kelas asal disimpan (`from_branch_id`). Setelah mutasi disetujui, ustadzah asal tidak lagi melihat santri itu.
+- **Pengajuan keluar/mutasi**: setiap pengajuan/keputusan/penarikan wajib membuat notifikasi di dalam transaksinya (PJ lewat `toPerm('pengajuan.setujui')`, ustadzah cabang lewat `toBranchStaff`); teks notifikasi tanpa alasan pengajuan. Entitas terpisah dari status; selama MENUNGGU santri tetap Aktif di cabang asal; satu pengajuan menunggu per santri; cabang/kelas asal disimpan (`from_branch_id`). Setelah mutasi disetujui, ustadzah asal tidak lagi melihat santri itu.
 
 ## Aturan frontend (tema G)
 
@@ -151,7 +152,7 @@ apps/web/src/
 
 ## Yang belum ada / batasan yang disengaja
 
-- Pembayaran sebagian, notifikasi otomatis (WA/email), integrasi mutasi bank (Moota) → Fase 4. Absensi sudah ada (menu Absensi); kalender kehadiran di portal wali belum. Preferensi notifikasi sudah tersimpan di `users.prefs`.
+- Pembayaran sebagian, notifikasi otomatis keluar aplikasi (WA/email), integrasi mutasi bank (Moota) → Fase 4. Notifikasi dalam aplikasi (tabel `notifications`) dipakai untuk rekening cabang, pengajuan keluar/mutasi (`RequestsService`, `StudentsService.createRequest`), dan pembayaran (`BillingService.notifyPayment`); tampil lewat lonceng (opsi B, `components/NotifDrawer.tsx`: rail desktop + sheet Lainnya di HP, daftar di `Drawer` kanan). Pemicu perubahan tarif (reconcile/rebranch) belum dibuat. Absensi sudah ada (menu Absensi); kalender kehadiran di portal wali belum. Preferensi notifikasi sudah tersimpan di `users.prefs`.
 - Penyimpanan bukti masih disk lokal (`STORAGE_DIR`); di Docker wajib volume (`rta_storage`).
 - Keputusan bawaan di `docs/prd.md` §16 belum dikonfirmasi PJ. Bila mengubah perilaku terkait, perbarui tabel itu.
 

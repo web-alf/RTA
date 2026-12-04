@@ -15,6 +15,7 @@ import { academicYearStart, addMonths, monthLabel, monthStart, rupiah, todayWIB 
 import { SettingsService, renderWa } from '../settings/settings.module';
 import { printedBy, rp, sendPdf, sendXlsx } from '../../common/report';
 import type { Sheet } from '../../common/report';
+import { NotificationsService } from '../notifications/notifications.module';
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 /** Jenis tagihan yang dibukukan di menu SPP (pendaftaran → menu Pendaftaran, barang → menu Kas) */
@@ -47,7 +48,36 @@ const INVOICE_STATUS_SQL = `
 export class BillingService implements OnModuleInit, OnModuleDestroy {
   private log = new Logger('Billing');
   private timer: any;
-  constructor(private db: Db, private audit: AuditService, private storage: StorageService, private settings: SettingsService) {}
+  constructor(private db: Db, private audit: AuditService, private storage: StorageService, private settings: SettingsService, private notif: NotificationsService) {}
+
+  /**
+   * Notifikasi pembayaran (dalam transaksi), agar PJ dan ustadzah cabang sama-sama tahu:
+   * - menunggu: pemegang bayar.setujui (PJ) dapat "Perlu tindakan"; ustadzah cabang lainnya dapat kabar bukti masuk.
+   * - terverifikasi / ditolak / dibatalkan: PJ dan ustadzah cabang, kecuali yang melakukannya; antrean "Perlu tindakan" dibaca otomatis.
+   * Isi hanya nama santri, jenis tagihan, cabang (tanpa nominal & data wali); detail di menu Bayar yang memeriksa scope.
+   */
+  private async notifyPayment(c: PoolClient, paymentId: number, event: 'menunggu' | 'terverifikasi' | 'ditolak' | 'dibatalkan', actor: { id: number | null; name: string }, reason?: string) {
+    const info = (await c.query(
+      `SELECT array_agg(DISTINCT i.branch_id) AS branch_ids, string_agg(DISTINCT b.name, ', ') AS branches,
+              string_agg(DISTINCT s.full_name, ', ') AS students, array_agg(DISTINCT i.type) AS types
+       FROM payment_allocations a JOIN invoices i ON i.id = a.invoice_id JOIN students s ON s.id = i.student_id JOIN branches b ON b.id = i.branch_id
+       WHERE a.payment_id = $1`, [paymentId])).rows[0];
+    if (!info?.branch_ids?.length) return;
+    const jenis = [...new Set((info.types as string[]).map((t) => TYPE_LABEL[t] ?? t))].join(', ');
+    const what = `${jenis} · ${info.students} (${info.branches})`;
+    const except = actor.id ? [actor.id] : [];
+    const base = { link: event === 'menunggu' ? '/bayar?tab=bukti' : '/bayar?tab=riwayat', entity: 'payment', entityId: paymentId };
+    if (event === 'menunggu') {
+      await this.notif.toPerm('bayar.setujui', info.branch_ids, { ...base, kind: 'bayar_menunggu', title: 'Bukti bayar menunggu verifikasi', body: `${what}. ${actor.name}.` }, except, c);
+      await this.notif.toBranchStaff('bayar.lihat', info.branch_ids, { ...base, kind: 'bayar_masuk', title: `Bukti bayar masuk: ${info.students}`, body: `${jenis} · ${info.branches}. ${actor.name}. Menunggu verifikasi PJ.` }, except, c, 'bayar.setujui');
+      return;
+    }
+    await this.notif.resolve('payment', paymentId, ['bayar_menunggu'], c);
+    const t = { terverifikasi: ['bayar_terverifikasi', 'Pembayaran terverifikasi', 'Diverifikasi'], ditolak: ['bayar_ditolak', 'Bukti bayar ditolak', 'Ditolak'], dibatalkan: ['bayar_dibatalkan', 'Pembayaran dibatalkan', 'Dibatalkan'] }[event];
+    const n = { ...base, kind: t[0], title: `${t[1]}: ${info.students}`, body: `${jenis} · ${info.branches}. ${t[2]} oleh ${actor.name}.${reason ? ` Alasan: ${reason}` : ''}` };
+    await this.notif.toPerm('bayar.setujui', info.branch_ids, n, except, c);
+    await this.notif.toBranchStaff('bayar.lihat', info.branch_ids, n, except, c, 'bayar.setujui');
+  }
 
   // ---------------- Tagihan otomatis ----------------
   onModuleInit() {
@@ -330,6 +360,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id, state`,
         [familyId, amount, body.paidAt, method, source, canVerify ? 'TERVERIFIKASI' : 'MENUNGGU', proof, body.note || null, user.id, canVerify ? user.id : null, canVerify ? new Date() : null])).rows[0];
       for (const i of chosen) await c.query('INSERT INTO payment_allocations(payment_id, invoice_id, amount) VALUES ($1,$2,$3)', [p.id, i.id, i.amount]);
+      await this.notifyPayment(c, p.id, canVerify ? 'terverifikasi' : 'menunggu', { id: user.id, name: canVerify ? user.name : `Dicatat ${user.name} (${method === 'TUNAI' ? 'tunai' : 'transfer'})` });
       return p;
     });
     await this.audit.log(user.id, 'catat_bayar', 'payment', pay.id, null, { familyId, amount, method, invoiceIds, state: pay.state });
@@ -365,7 +396,11 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
   async verify(user: AuthUser, id: number) {
     const p = await this.scopedPayment(user, id);
     if (p.state !== 'MENUNGGU') throw new BadRequestException('Pembayaran ini tidak sedang menunggu verifikasi');
-    await this.db.exec(`UPDATE payments SET state = 'TERVERIFIKASI', verified_by = $2, verified_at = now() WHERE id = $1`, [id, user.id]);
+    await this.db.tx(async (c) => {
+      const upd = await c.query(`UPDATE payments SET state = 'TERVERIFIKASI', verified_by = $2, verified_at = now() WHERE id = $1 AND state = 'MENUNGGU'`, [id, user.id]);
+      if (!upd.rowCount) throw new BadRequestException('Pembayaran ini tidak sedang menunggu verifikasi');
+      await this.notifyPayment(c, id, 'terverifikasi', user);
+    });
     await this.audit.log(user.id, 'verifikasi', 'payment', id, { state: 'MENUNGGU' }, { state: 'TERVERIFIKASI' });
     return { ok: true };
   }
@@ -374,7 +409,12 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
     if (!reason || reason.trim().length < 3) throw new BadRequestException('Alasan wajib diisi');
     const p = await this.scopedPayment(user, id);
     if (p.state === 'DIBATALKAN') throw new BadRequestException('Pembayaran sudah dibatalkan');
-    await this.db.exec(`UPDATE payments SET state = 'DIBATALKAN', cancel_reason = $2, canceled_by = $3 WHERE id = $1`, [id, reason.trim(), user.id]);
+    await this.db.tx(async (c) => {
+      const upd = await c.query(`UPDATE payments SET state = 'DIBATALKAN', cancel_reason = $2, canceled_by = $3 WHERE id = $1 AND state = $4`, [id, reason.trim(), user.id, p.state]);
+      if (!upd.rowCount) throw new BadRequestException('Status pembayaran sudah berubah. Muat ulang halaman.');
+      // MENUNGGU → "ditolak" (bukti tidak sesuai); TERVERIFIKASI → "dibatalkan" (koreksi pembayaran keliru)
+      await this.notifyPayment(c, id, p.state === 'MENUNGGU' ? 'ditolak' : 'dibatalkan', user, reason.trim());
+    });
     await this.audit.log(user.id, 'batal_bayar', 'payment', id, { state: p.state }, { state: 'DIBATALKAN', reason });
     return { ok: true };
   }
@@ -426,6 +466,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
     const p = await this.db.tx(async (c) => {
       const row = (await c.query(`INSERT INTO payments(family_id, amount, paid_at, method, source, state, proof_path) VALUES ($1,$2,$3,'TRANSFER','WEB','MENUNGGU',$4) RETURNING id, created_at`, [familyId, total, todayWIB(), proof])).rows[0];
       for (const i of inv) await c.query('INSERT INTO payment_allocations(payment_id, invoice_id, amount) VALUES ($1,$2,$3)', [row.id, i.id, i.amount - i.paid_ok]);
+      await this.notifyPayment(c, row.id, 'menunggu', { id: actorId, name: actorId ? 'Diunggah wali dari akun Anak Saya' : 'Diunggah wali lewat link tagihan' });
       return row;
     });
     await this.audit.log(actorId, 'unggah_bukti_wali', 'payment', p.id, null, { familyId, total });

@@ -47,7 +47,7 @@ export class DashboardService {
       absensi: user.perms.includes('absensi.lihat') ? { belumHariIni: await this.absensi.todo(ids) } : null,
     };
   }
-  /** "Perlu tindakan": pengajuan (maks. 3 per jenis) & bukti bayar (maks. 3) yang menunggu + jumlahnya; tanpa nominal/kontak, sesuai izin & scope cabang */
+  /** "Perlu tindakan": pengajuan (maks. 3 per jenis), bukti bayar (maks. 3) & perubahan rekening cabang yang menunggu + jumlahnya; tanpa nominal/kontak, sesuai izin & scope cabang */
   private async tindakan(user: AuthUser, ids: number[] | null) {
     const canReq = user.perms.includes('pengajuan.lihat'), canPay = user.perms.includes('bayar.lihat');
     const requests = canReq ? await this.db.many(
@@ -65,7 +65,11 @@ export class DashboardService {
               (SELECT string_agg(DISTINCT i.label, ', ') FROM payment_allocations a JOIN invoices i ON i.id = a.invoice_id WHERE a.payment_id = p.id) AS items
        FROM payments p JOIN families f ON f.id = p.family_id WHERE ${payScope} ORDER BY p.created_at LIMIT 3`, [ids]) : [];
     const pc = canPay ? await this.db.one(`SELECT COUNT(*)::int AS n FROM payments p WHERE ${payScope}`, [ids]) : null;
-    return { requests, payments, count: { mutasi: rc?.mutasi ?? null, keluar: rc?.keluar ?? null, bukti: pc?.n ?? null } };
+    // Perubahan rekening cabang yang menunggu persetujuan (hanya pemegang pengaturan.setujui; tanpa nomor rekening)
+    const banks = user.perms.includes('pengaturan.setujui') ? await this.db.many(
+      `SELECT r.id, b.name AS "branchName", u.name AS "requestedBy" FROM bank_change_requests r JOIN branches b ON b.id = r.branch_id JOIN users u ON u.id = r.requested_by
+       WHERE r.state = 'MENUNGGU' AND ($1::int[] IS NULL OR r.branch_id = ANY($1)) ORDER BY r.created_at`, [ids]) : null;
+    return { requests, payments, banks: banks ?? [], count: { mutasi: rc?.mutasi ?? null, keluar: rc?.keluar ?? null, bukti: pc?.n ?? null, rekening: banks ? banks.length : null } };
   }
   /** Santri aktif yang belum diinput hafalannya pekan ini */
   /**

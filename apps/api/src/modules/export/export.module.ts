@@ -54,9 +54,31 @@ export class ExportService {
       doc.moveTo(M, y + h).lineTo(M + W, y + h).strokeColor('#d6cdd4').lineWidth(0.5).stroke();
       doc.x = M; doc.y = y + h;
     };
-    row(cols.map((c) => c[0]), true);
-    for (const r of rows) row(cols.map((c) => String(c[2](r) ?? '')));
-    doc.moveDown().font('Helvetica').fontSize(8).fillColor('#6b5766').text(`Total: ${rows.length} santri`, M);
+    const STATUS: Record<string, string> = { AKTIF: 'Aktif', CUTI: 'Cuti', INDENT: 'Indent', KELUAR: 'Keluar' };
+    const section = (title: string | null, list: any[]) => {
+      if (title) {
+        if (doc.y + 60 > 595 - M) doc.addPage(); // judul tidak dibiarkan sendirian di bawah halaman
+        doc.font('Helvetica-Bold').fontSize(11).fillColor('#6e125a').text(`${title} (${list.length})`, M);
+        doc.moveDown(0.3);
+      }
+      if (!list.length) {
+        doc.font('Helvetica').fontSize(8).fillColor('#6b5766').text('Tidak ada santri.', M);
+        return;
+      }
+      row(cols.map((c) => c[0]), true);
+      for (const r of list) row(cols.map((c) => String(c[2](r) ?? '')));
+      doc.moveDown(0.5).font('Helvetica').fontSize(8).fillColor('#6b5766').text(`Total: ${list.length} santri`, M);
+    };
+    if (status) {
+      // satu status dipilih: satu tabel
+      section(`Santri ${STATUS[status] ?? status}`, rows);
+    } else {
+      // "Semua": santri terdaftar dan santri keluar dipisah, tidak digabung dalam satu tabel
+      const aktif = rows.filter((r) => r.status !== 'KELUAR'), keluar = rows.filter((r) => r.status === 'KELUAR');
+      section('Santri terdaftar — Aktif, Cuti, Indent', aktif);
+      doc.moveDown(1.2);
+      section('Santri keluar', keluar);
+    }
     doc.end();
   }
 }

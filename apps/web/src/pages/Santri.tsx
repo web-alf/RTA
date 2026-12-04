@@ -184,18 +184,46 @@ export default function Santri() {
             </button>
           </div>
         )}
-        <Chips
-          label="Filter status"
-          value={status}
-          onChange={(v) => set('status', v)}
-          items={[
-            { value: '', label: 'Semua', n: first?.counts?.[''] },
-            { value: 'AKTIF', label: 'Aktif', n: first?.counts?.AKTIF },
-            { value: 'CUTI', label: 'Cuti', n: first?.counts?.CUTI },
-            { value: 'INDENT', label: 'Indent', n: first?.counts?.INDENT },
-            { value: 'KELUAR', label: 'Keluar', n: first?.counts?.KELUAR },
-          ]}
-        />
+        {/* Tab: santri terdaftar (Aktif + Cuti + Indent) dipisah dari santri Keluar; chip status hanya untuk yang terdaftar */}
+        <div role="tablist" aria-label="Kelompok santri" className="flex gap-6 border-b border-n-200">
+          {[
+            { key: 'T', value: '', label: 'Santri terdaftar', n: first?.counts?.[''] },
+            { key: 'K', value: 'KELUAR', label: 'Keluar', n: first?.counts?.KELUAR },
+          ].map((t) => {
+            const on = (status === 'KELUAR' ? 'K' : 'T') === t.key;
+            return (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                aria-selected={on}
+                onClick={() => !on && set('status', t.value)}
+                className={`relative h-11 px-1 text-sm font-bold ${on ? 'text-brand-700' : 'text-n-600 hover:text-brand-700'}`}
+              >
+                {t.label}
+                {t.n != null && (
+                  <span className={`ml-2 inline-flex items-center justify-center min-w-6 h-6 px-1.5 rounded-full text-xs ${on ? 'bg-brand-100 text-brand-700' : 'bg-n-100 text-n-600'}`}>{t.n}</span>
+                )}
+                {on && <span aria-hidden className="absolute left-0 right-0 -bottom-px h-[3px] rounded-full bg-brand-600" />}
+              </button>
+            );
+          })}
+        </div>
+        {status === 'KELUAR' ? (
+          <Alert kind="info">Santri yang sudah keluar tidak dihitung di "Santri terdaftar". Datanya tetap tersimpan.</Alert>
+        ) : (
+          <Chips
+            label="Filter status"
+            value={status}
+            onChange={(v) => set('status', v)}
+            items={[
+              { value: '', label: 'Semua', n: first?.counts?.[''] },
+              { value: 'AKTIF', label: 'Aktif', n: first?.counts?.AKTIF },
+              { value: 'CUTI', label: 'Cuti', n: first?.counts?.CUTI },
+              { value: 'INDENT', label: 'Indent', n: first?.counts?.INDENT },
+            ]}
+          />
+        )}
       </div>
       <div className="card">
         {/* satu tabel untuk semua ukuran layar; di HP & tablet digeser dengan jari, kolom Nama tetap di kiri */}

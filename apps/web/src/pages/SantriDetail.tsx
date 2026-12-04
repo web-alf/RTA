@@ -23,7 +23,7 @@ export default function SantriDetail() {
   const [form, setForm] = useState<any>({});
   const s = q.data;
   const f = (k: string) => ({ value: form[k] ?? '', onChange: (e: any) => setForm({ ...form, [k]: e.target.value }) });
-  const refresh = () => { qc.invalidateQueries({ queryKey: ['student', id] }); qc.invalidateQueries({ queryKey: ['dashboard'] }); };
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['student', id] }); qc.invalidateQueries({ queryKey: ['dashboard'] }); qc.invalidateQueries({ queryKey: ['notif-summary'] }); };
   const open = (d: typeof dlg) => {
     setErr(''); setDlg(d);
     if (d === 'edit') setForm({ fullName: s.fullName, nickname: s.nickname ?? '', gender: s.gender, birthPlace: s.birthPlace ?? '', birthDate: s.birthDate ?? '', registrationNote: s.registrationNote ?? '', school: s.school ?? '', healthNotes: s.healthNotes === 'Disembunyikan' ? '' : s.healthNotes ?? '', classId: s.classId, sppRate: s.sppRate, subsidyId: s.subsidyId ? String(s.subsidyId) : '' });

@@ -141,7 +141,7 @@ function Detail({ r, d, onClose, onPlan, onPay }: { r: Row; d: Data; onClose: ()
         <Segs r={r} h={10} />
         <div className="flex justify-between text-sm"><span>Terbayar <b className="num">{rupiah(r.paid)}</b>{r.pending > 0 && <span className="text-n-600"> · diperiksa {rupiah(r.pending)}</span>}</span><span className={r.sisa ? 'text-danger-fg' : 'text-n-500'}>Sisa <b className="num">{rupiah(r.sisa)}</b></span></div>
       </div>
-      {r.scheme === 'BELUM_DIATUR' && r.status !== 'LUNAS' && <Alert kind="info">Skema belum diatur, jadi tagihan ini dibayar lunas seperti biasa. {can(user, 'pendaftaran.edit') ? 'Pilih Atur skema untuk mencicil.' : 'PJ RTA bisa mengatur cicilan.'}</Alert>}
+      {r.scheme === 'BELUM_DIATUR' && r.status !== 'LUNAS' && <Alert kind="info">Skema belum diatur, jadi tagihan ini dibayar lunas seperti biasa. {can(user, 'pendaftaran.edit') ? 'Pilih Atur skema untuk mencicil.' : 'PJ RTA atau ustadzah cabang bisa mengatur cicilan.'}</Alert>}
       {r.status === 'MENUNGGU' && <Alert kind="info">Ada bukti yang menunggu verifikasi. <Link to="/bayar?tab=bukti" className="font-semibold underline">Buka Bukti masuk</Link></Alert>}
       <Card title={n > 1 ? 'Jadwal cicilan' : 'Pembayaran'}>
         <ol className="space-y-0">{r.installments.map((i, k) => {

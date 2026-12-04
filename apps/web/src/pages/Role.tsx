@@ -6,11 +6,11 @@ import { useAuth } from '../lib/auth';
 import { PageHeader } from '../components/ui';
 import { useToast } from '../components/Toast';
 
-const CRITICAL = ['role.', 'akun.', 'pengajuan.setujui', 'bayar.setujui', 'lps.setujui', 'audit.'];
+const CRITICAL = ['role.', 'akun.', 'pengajuan.setujui', 'bayar.setujui', 'lps.setujui', 'pengaturan.setujui', 'audit.'];
 const MENU_LABEL: Record<string, string> = { dashboard: 'Beranda', spp: 'SPP', bayar: 'Bayar', lps: 'LPS', audit: 'Audit log', portal: 'Portal wali' };
 const ROLE_SUB: Record<string, string> = { PJ: 'inti · semua cabang · admin', WALI: 'data keluarga sendiri', USTADZAH: 'cabang ditugaskan', MANAJER: 'lihat & ekspor' };
 const ROLE_INI: Record<string, string> = { PJ: 'PJ', USTADZAH: 'US', MANAJER: 'MN', WALI: 'WS' };
-const NA = (m: string, a: string) => (a === 'setujui' && !['pengajuan', 'bayar', 'lps'].includes(m)) || (m === 'portal' && !['lihat', 'input'].includes(a));
+const NA = (m: string, a: string) => (a === 'setujui' && !['pengajuan', 'bayar', 'lps', 'pengaturan'].includes(m)) || (m === 'portal' && !['lihat', 'input'].includes(a));
 
 export default function Role() {
   const { user } = useAuth(); const toast = useToast(); const qc = useQueryClient();

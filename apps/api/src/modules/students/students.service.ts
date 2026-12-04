@@ -9,6 +9,8 @@ import { today } from '../../common/sql';
 import { FamiliesService } from '../families/families.module';
 import type { FamilyInput } from '../families/families.module';
 import { SubsidiesService } from '../subsidies/subsidies.module';
+import { NotificationsService } from '../notifications/notifications.module';
+import { dateLabel } from '../../common/time';
 import { RequestDto, StatusDto, StudentDto, UpdateStudentDto } from './students.dto';
 
 const SCOPE = `($1::int[] IS NULL OR s.branch_id = ANY($1))`;
@@ -44,6 +46,7 @@ export class StudentsService {
     private audit: AuditService,
     private fam: FamiliesService,
     private subsidies: SubsidiesService,
+    private notif: NotificationsService,
   ) {}
 
   /**
@@ -76,9 +79,12 @@ export class StudentsService {
       page = Math.max(Number(p.page ?? 1), 1);
     const params = [user.branchIds, p.branchId ? Number(p.branchId) : null, p.classId ? Number(p.classId) : null, p.status || null, p.q ? `%${p.q}%` : null,
       pickGender(p.gender), pickLevel(p.level)];
-    const where = `WHERE ${SCOPE} AND ($2::int IS NULL OR s.branch_id = $2) AND ($3::int IS NULL OR s.class_id = $3) AND ($4::text IS NULL OR s.status = $4)
+    // filter selain status (dipakai juga untuk jumlah per tab)
+    const base = `WHERE ${SCOPE} AND ($2::int IS NULL OR s.branch_id = $2) AND ($3::int IS NULL OR s.class_id = $3)
                    AND ($5::text IS NULL OR s.full_name ILIKE $5 OR s.nis ILIKE $5 OR s.legacy_nis ILIKE $5)
                    AND ($6::text IS NULL OR s.gender = $6) AND ($7::text IS NULL OR s.class_id IN (SELECT id FROM classes WHERE level = $7))`;
+    // tanpa filter status ("Semua") = santri terdaftar saja (Aktif, Cuti, Indent); santri Keluar hanya lewat status=KELUAR
+    const where = `${base} AND (CASE WHEN $4::text IS NULL THEN s.status <> 'KELUAR' ELSE s.status = $4 END)`;
     const rows = await this.db.many(
       `SELECT ${LIST_COLS}
        FROM students s JOIN branches b ON b.id = s.branch_id JOIN classes c ON c.id = s.class_id JOIN families f ON f.id = s.family_id
@@ -86,12 +92,13 @@ export class StudentsService {
       [...params, size, (page - 1) * size],
     );
     const t = await this.db.one(`SELECT COUNT(*)::int AS total FROM students s ${where}`, params);
-    // jumlah per status untuk tab (filter lain tetap berlaku, filter status diabaikan)
-    const byStatus = await this.db.many(`SELECT s.status, COUNT(*)::int AS n FROM students s ${where} GROUP BY s.status`, params.map((v, i) => (i === 3 ? null : v)));
+    // jumlah per status untuk tab (filter lain tetap berlaku, filter status diabaikan); "" = terdaftar (tanpa Keluar)
+    // $4 tidak dipakai di `base`, tetap dikirim (NULL) agar nomor parameter sama
+    const byStatus = await this.db.many(`SELECT s.status, COUNT(*)::int AS n FROM students s ${base} AND $4::text IS NULL GROUP BY s.status`, params.map((v, i) => (i === 3 ? null : v)));
     const counts: Record<string, number> = { '': 0, AKTIF: 0, CUTI: 0, INDENT: 0, KELUAR: 0 };
     for (const r of byStatus) {
       counts[r.status] = r.n;
-      counts[''] += r.n;
+      if (r.status !== 'KELUAR') counts[''] += r.n;
     }
     // kategori subsidi tidak dikirim sama sekali ke role non-sensitif (null vs "Disembunyikan" pun membocorkan siapa yang disubsidi)
     const out = rows.map((r) => {
@@ -323,12 +330,26 @@ export class StudentsService {
       if (dto.targetBranchId === s.branchId) throw new BadRequestException('Mutasi harus ke cabang lain. Untuk pindah kelas di cabang yang sama, hubungi PJ.');
       await this.validClass(dto.targetBranchId, dto.targetClassId);
     }
-    const r = await this.db.one(
-      `INSERT INTO requests(student_id, type, effective_date, reason, target_branch_id, target_class_id, note, requested_by, from_branch_id, from_class_id)
-       SELECT $1,$2,$3,$4,$5,$6,$7,$8, s.branch_id, s.class_id FROM students s WHERE s.id = $1
-       RETURNING id, student_id AS "studentId", type, state, effective_date AS "effectiveDate", reason`,
-      [id, dto.type, dto.effectiveDate, dto.reason, dto.targetBranchId ?? null, dto.targetClassId ?? null, dto.note ?? null, user.id],
-    );
+    const r = await this.db.tx(async (c) => {
+      const row = (await c.query(
+        `INSERT INTO requests(student_id, type, effective_date, reason, target_branch_id, target_class_id, note, requested_by, from_branch_id, from_class_id)
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8, s.branch_id, s.class_id FROM students s WHERE s.id = $1
+         RETURNING id, student_id AS "studentId", type, state, effective_date AS "effectiveDate", reason`,
+        [id, dto.type, dto.effectiveDate, dto.reason, dto.targetBranchId ?? null, dto.targetClassId ?? null, dto.note ?? null, user.id],
+      )).rows[0];
+      // Kabari PJ (pemegang pengajuan.setujui). Alasan tidak ikut dikirim (bisa berisi urusan keluarga); lengkapnya di layar tinjau.
+      const info = (await c.query(
+        `SELECT s.full_name, b.name AS branch, tb.name AS target FROM students s JOIN branches b ON b.id = s.branch_id
+         LEFT JOIN branches tb ON tb.id = $2 WHERE s.id = $1`, [id, dto.targetBranchId ?? null])).rows[0];
+      const mutasi = dto.type === 'MUTASI';
+      await this.notif.toPerm('pengajuan.setujui', s.branchId, {
+        kind: 'pengajuan_masuk',
+        title: mutasi ? `Pengajuan mutasi: ${info.full_name} (${info.branch} → ${info.target})` : `Pengajuan keluar: ${info.full_name} (${info.branch})`,
+        body: `Diajukan ${user.name}, efektif ${dateLabel(dto.effectiveDate)}. Santri tetap aktif sampai diputuskan.`,
+        link: `/pengajuan?buka=${row.id}`, entity: 'request', entityId: row.id,
+      }, [user.id], c);
+      return row;
+    });
     await this.audit.log(user.id, 'pengajuan', 'student', id, null, dto);
     return r;
   }

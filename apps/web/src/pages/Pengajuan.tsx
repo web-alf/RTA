@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
 import { can, get, post, rupiah, tgl } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -15,8 +15,15 @@ const COLS = [
 
 export default function Pengajuan() {
   const q = useQuery({ queryKey: ['requests', 'all'], queryFn: async () => (await Promise.all(['MENUNGGU', 'DISETUJUI', 'DITOLAK', 'DITARIK'].map((s) => get(`/requests?state=${s}`)))).flat() });
+  const qc = useQueryClient();
+  const [params, setParams] = useSearchParams();
   const [open, setOpen] = useState<number | null>(null);
   const all: any[] = q.data ?? [];
+  // Dari lonceng: /pengajuan?buka=ID langsung membuka layar tinjau pengajuan itu
+  const buka = Number(params.get('buka')) || null;
+  useEffect(() => { if (buka) { setOpen(buka); setParams({}, { replace: true }); } }, [buka, setParams]);
+  // Membuka halaman ini = kabar keputusan pengajuan dibaca (antrean "Perlu tindakan" PJ tetap sampai diputuskan)
+  useEffect(() => { post('/notifications/read', { entity: 'request' }).then(() => qc.invalidateQueries({ queryKey: ['notif-summary'] })).catch(() => {}); }, [qc]);
   return (
     <div>
       <PageHeader title="Pengajuan keluar & mutasi" sub="Selama menunggu, santri tetap dihitung aktif di cabang asal." />

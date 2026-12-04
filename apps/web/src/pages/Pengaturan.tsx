@@ -4,7 +4,7 @@ import { BadgePercent, Building2, CalendarCheck, CalendarRange, FileText, Landma
 import { can, get, patch, post, rupiah, tgl } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useToast } from '../components/Toast';
-import { Alert, Card, Dialog, Field, IconTile, PageHeader, Segmented, Toggle } from '../components/ui';
+import { Alert, Badge, Card, Dialog, Field, IconTile, PageHeader, Segmented, Toggle } from '../components/ui';
 
 const BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 const KEYS = ['reregistrationFee', 'academicYearStartMonth', 'registrationMinDp', 'registrationMaxInstallments', 'linkDays', 'waTemplate', 'attendanceDays', 'attendanceAlpaStreak', 'attendanceMinPercent', 'attendanceWaTemplate', 'lpsWaTemplate'] as const;
@@ -22,7 +22,9 @@ export default function Pengaturan() {
   const toast = useToast();
   const edit = can(user, 'pengaturan.edit');
   const canBank = can(user, 'pengaturan.input'); // rekening cabang (server membatasi ke cabang pengguna)
+  const canApprove = can(user, 'pengaturan.setujui'); // tanpa ini, perubahan rekening menjadi pengajuan ke PJ
   const [bank, setBank] = useState<any>(null);
+  const [decide, setDecide] = useState<{ r: any; mode: 'approve' | 'reject' } | null>(null);
   const q = useQuery({ queryKey: ['settings'], queryFn: () => get('/settings') });
   const [form, setForm] = useState<any>(null);
   const [err, setErr] = useState('');
@@ -32,6 +34,20 @@ export default function Pengaturan() {
   useEffect(() => {
     if (q.data) setForm(q.data.values);
   }, [q.data]);
+  // Membuka Pengaturan = notifikasi rekening yang sifatnya info dianggap dibaca (yang menunggu keputusan PJ tetap tampil)
+  useEffect(() => {
+    post('/notifications/read', { entity: 'bank_change' })
+      .then(() => qc.invalidateQueries({ queryKey: ['notif-summary'] }))
+      .catch(() => {});
+  }, [qc]);
+  const withdraw = useMutation({
+    mutationFn: (id: number) => post(`/settings/bank-requests/${id}/withdraw`, {}),
+    onSuccess: () => {
+      toast('Pengajuan rekening ditarik');
+      qc.invalidateQueries({ queryKey: ['settings'] });
+    },
+    onError: (e: any) => toast(e.message, 'danger'),
+  });
   const save = useMutation({
     mutationFn: () => patch('/settings', Object.fromEntries(KEYS.map((k) => [k, form[k]]))),
     onSuccess: (d: any) => {
@@ -70,25 +86,73 @@ export default function Pengaturan() {
         Tampil di halaman tagihan wali dan portal wali sesuai cabang santri. Pastikan sama persis dengan buku rekening.
       </p>
       <div className="px-4 md:px-5 pb-4 md:pb-5 space-y-3">
-        {d.banks.map((b: any) => (
-          <div key={b.branchId} className="flex items-center gap-3 p-4 rounded-2xl bg-n-50">
-            <div className="flex-1 min-w-0">
-              <div className="text-xs text-n-600">{b.branchName}</div>
-              <div className="font-semibold truncate">
-                {b.name} · <span className="num">{b.account}</span>
+        {d.banks.map((b: any) => {
+          const reqs = (d.bankRequests ?? []).filter((r: any) => r.branchId === b.branchId);
+          const pend = reqs.find((r: any) => r.state === 'MENUNGGU');
+          // pengaju (bukan PJ) melihat hasil keputusan terakhir 14 hari terakhir, termasuk alasan tolak
+          const last = !canApprove && !pend ? reqs.find((r: any) => r.state === 'DISETUJUI' || r.state === 'DITOLAK') : null;
+          return (
+            <div key={b.branchId} className="p-4 rounded-2xl bg-n-50 space-y-3">
+              <div className="flex items-center gap-3">
+                <div className="flex-1 min-w-0">
+                  <div className="text-xs text-n-600">{b.branchName}</div>
+                  <div className="font-semibold truncate">
+                    {b.name} · <span className="num">{b.account}</span>
+                  </div>
+                  <div className="text-xs text-n-600 truncate">
+                    a.n. {b.holder}
+                    {b.isDefault && ' · masih rekening bawaan yayasan'}
+                  </div>
+                </div>
+                {canBank && (canApprove || !pend) && (
+                  <button className="btn-secondary !h-11 shrink-0" onClick={() => setBank(b)}>
+                    Ubah
+                  </button>
+                )}
               </div>
-              <div className="text-xs text-n-600 truncate">
-                a.n. {b.holder}
-                {b.isDefault && ' · masih rekening bawaan yayasan'}
-              </div>
+              {pend && (
+                <div className="rounded-2xl bg-white shadow-soft p-3.5 space-y-2.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Badge status="MENUNGGU" label="Menunggu persetujuan PJ" />
+                    <span className="text-xs text-n-600">
+                      diajukan {pend.requestedBy} · {tgl(pend.createdAt)}
+                    </span>
+                  </div>
+                  <div className="text-sm">
+                    Rekening baru: <b>{pend.bankName}</b> · <span className="num font-semibold">{pend.bankAccount}</span> a.n. {pend.bankHolder}
+                  </div>
+                  <div className="text-xs text-n-600">Belum berlaku. Halaman tagihan wali masih memakai rekening di atas.</div>
+                  <div className="flex gap-2 flex-wrap">
+                    {canApprove && (
+                      <>
+                        <button className="btn-primary !h-11 md:!h-10" onClick={() => setDecide({ r: pend, mode: 'approve' })}>
+                          Tinjau & setujui
+                        </button>
+                        <button className="btn-soft !h-11 md:!h-10" onClick={() => setDecide({ r: pend, mode: 'reject' })}>
+                          Tolak
+                        </button>
+                      </>
+                    )}
+                    {pend.requestedById === user?.id && !canApprove && (
+                      <button className="btn-text !h-11 md:!h-10" disabled={withdraw.isPending} onClick={() => withdraw.mutate(pend.id)}>
+                        Tarik pengajuan
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+              {last && (
+                <div className="text-xs text-n-700 flex items-start gap-2 flex-wrap">
+                  <Badge status={last.state} />
+                  <span className="flex-1 min-w-0">
+                    Pengajuan {last.bankName} · <span className="num">{last.bankAccount}</span> {last.state === 'DISETUJUI' ? 'disetujui' : 'ditolak'} {last.decidedBy ?? 'PJ'} · {tgl(last.decidedAt)}
+                    {last.decisionNote && <span className="block text-n-600">Alasan: {last.decisionNote}</span>}
+                  </span>
+                </div>
+              )}
             </div>
-            {canBank && (
-              <button className="btn-secondary !h-11 shrink-0" onClick={() => setBank(b)}>
-                Ubah
-              </button>
-            )}
-          </div>
-        ))}
+          );
+        })}
       </div>
     </Card>
   );
@@ -365,7 +429,8 @@ export default function Pengaturan() {
       )}
 
       <BranchDialog b={branch} onClose={() => setBranch(null)} />
-      <BankDialog b={bank} onClose={() => setBank(null)} />
+      <BankDialog b={bank} direct={canApprove} onClose={() => setBank(null)} />
+      <DecideBankDialog x={decide} onClose={() => setDecide(null)} />
       <SubsidyDialog x={subDlg} branches={d.branches} onClose={() => setSubDlg(null)} />
     </div>
   );
@@ -432,7 +497,7 @@ function BranchDialog({ b, onClose }: { b: any; onClose: () => void }) {
   );
 }
 
-function BankDialog({ b, onClose }: { b: any; onClose: () => void }) {
+function BankDialog({ b, direct, onClose }: { b: any; direct: boolean; onClose: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [f, setF] = useState({ bankName: '', bankAccount: '', bankHolder: '' });
@@ -446,7 +511,7 @@ function BankDialog({ b, onClose }: { b: any; onClose: () => void }) {
   const save = useMutation({
     mutationFn: () => patch(`/settings/branches/${b.branchId}/bank`, f),
     onSuccess: (d: any) => {
-      toast(d.changed ? `Rekening ${b.branchName} tersimpan` : 'Tidak ada perubahan');
+      toast(d.pending ? `Pengajuan rekening ${b.branchName} terkirim ke PJ` : d.changed ? `Rekening ${b.branchName} tersimpan` : 'Tidak ada perubahan');
       qc.invalidateQueries({ queryKey: ['settings'] });
       onClose();
     },
@@ -467,16 +532,89 @@ function BankDialog({ b, onClose }: { b: any; onClose: () => void }) {
         <Field label="Atas nama">
           <input className="input" value={f.bankHolder} onChange={set('bankHolder')} maxLength={80} />
         </Field>
-        <Alert kind="info">Berlaku langsung di halaman tagihan wali untuk santri cabang ini, termasuk link yang sudah terkirim. Perubahan tercatat di audit log.</Alert>
+        {direct ? (
+          <Alert kind="info">Berlaku langsung di halaman tagihan wali untuk santri cabang ini, termasuk link yang sudah terkirim. Ustadzah cabang ini dikabari dan perubahan tercatat di audit log.</Alert>
+        ) : (
+          <Alert kind="info">Perubahan dikirim ke PJ untuk disetujui. Sampai disetujui, halaman tagihan wali tetap memakai rekening lama.</Alert>
+        )}
         <div className="flex gap-3">
           <button className="btn-soft flex-1" onClick={onClose}>
             Batal
           </button>
           <button className="btn-primary flex-1" disabled={save.isPending || !f.bankName.trim() || !f.bankAccount.trim() || !f.bankHolder.trim()} onClick={() => save.mutate()}>
-            Simpan rekening
+            {direct ? 'Simpan rekening' : 'Ajukan ke PJ'}
           </button>
         </div>
       </div>
+    </Dialog>
+  );
+}
+
+/** PJ memutuskan pengajuan rekening: setujui (bandingkan lama vs baru dulu) atau tolak dengan alasan. */
+function DecideBankDialog({ x, onClose }: { x: { r: any; mode: 'approve' | 'reject' } | null; onClose: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [note, setNote] = useState('');
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    setNote('');
+    setErr('');
+  }, [x]);
+  const run = useMutation({
+    mutationFn: () => post(`/settings/bank-requests/${x!.r.id}/${x!.mode}`, x!.mode === 'reject' ? { note } : {}),
+    onSuccess: () => {
+      toast(x!.mode === 'approve' ? `Rekening ${x!.r.branchName} disetujui dan langsung berlaku` : 'Pengajuan rekening ditolak');
+      qc.invalidateQueries({ queryKey: ['settings'] });
+      qc.invalidateQueries({ queryKey: ['notif-summary'] });
+      qc.invalidateQueries({ queryKey: ['dashboard'] });
+      onClose();
+    },
+    onError: (e: any) => setErr(e.details?.join(', ') ?? e.message),
+  });
+  const r = x?.r;
+  const approve = x?.mode === 'approve';
+  return (
+    <Dialog open={!!x} onClose={onClose} title={approve ? `Setujui rekening ${r?.branchName ?? ''}?` : `Tolak perubahan rekening ${r?.branchName ?? ''}`}>
+      {r && (
+        <div className="space-y-4">
+          {err && <Alert>{err}</Alert>}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="p-3.5 rounded-2xl bg-n-50 text-sm">
+              <div className="text-xs text-n-600 mb-1">Rekening saat diajukan</div>
+              {r.oldBankAccount ? (
+                <>
+                  <div className="font-semibold">{r.oldBankName}</div>
+                  <div className="num">{r.oldBankAccount}</div>
+                  <div className="text-xs text-n-600">a.n. {r.oldBankHolder}</div>
+                </>
+              ) : (
+                <div className="text-n-600">Rekening bawaan yayasan</div>
+              )}
+            </div>
+            <div className="p-3.5 rounded-2xl bg-lilac-bg text-sm">
+              <div className="text-xs text-lilac-fg mb-1">Rekening baru · diajukan {r.requestedBy}</div>
+              <div className="font-semibold">{r.bankName}</div>
+              <div className="num font-semibold">{r.bankAccount}</div>
+              <div className="text-xs">a.n. {r.bankHolder}</div>
+            </div>
+          </div>
+          {approve ? (
+            <Alert kind="warning">Cocokkan dengan buku rekening atau konfirmasi langsung ke pengaju sebelum menyetujui. Setelah disetujui, rekening ini langsung tampil di halaman tagihan wali cabang {r.branchName}.</Alert>
+          ) : (
+            <Field label="Alasan penolakan" hint="Dikirim ke pengaju. Rekening lama tetap dipakai.">
+              <textarea className="input !h-auto py-3" rows={3} maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} placeholder="mis. Nomor rekening belum sesuai buku tabungan" />
+            </Field>
+          )}
+          <div className="flex gap-3">
+            <button className="btn-soft flex-1" onClick={onClose}>
+              Batal
+            </button>
+            <button className={`${approve ? 'btn-primary' : 'btn-danger'} flex-1`} disabled={run.isPending || (!approve && note.trim().length < 3)} onClick={() => run.mutate()}>
+              {approve ? 'Setujui rekening' : 'Tolak pengajuan'}
+            </button>
+          </div>
+        </div>
+      )}
     </Dialog>
   );
 }

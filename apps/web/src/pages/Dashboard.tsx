@@ -1,7 +1,7 @@
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { ArrowLeftRight, BookOpen, CalendarCheck, CheckCircle2, Hourglass, Lock, LogOut, Pause, Receipt, UserCheck, Users, Wallet } from 'lucide-react';
+import { ArrowLeftRight, BookOpen, CalendarCheck, CheckCircle2, Hourglass, Landmark, Lock, LogOut, Pause, Receipt, UserCheck, Users, Wallet } from 'lucide-react';
 import { can, get, todayWIB } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { Avatar, Bar, Card, COLOR, Empty, Ring, SearchBox, Stat } from '../components/ui';
@@ -137,6 +137,18 @@ export default function Dashboard() {
           cta: 'Tinjau',
           list: true,
           lines: t.payments.map((p: any) => `Kel. ${p.fatherName}${p.items ? ` · ${p.items}` : ''}`),
+        },
+        t.count.rekening > 0 && {
+          key: 'rekening',
+          to: '/pengaturan',
+          icon: Landmark,
+          bg: 'bg-lilac-bg',
+          fg: 'text-lilac-fg',
+          title: 'Perubahan rekening cabang',
+          n: t.count.rekening,
+          cta: 'Tinjau',
+          list: true,
+          lines: t.banks.slice(0, 3).map((b: any) => `${b.branchName} · diajukan ${b.requestedBy}`),
         },
         d.absensi?.belumHariIni?.length > 0 && {
           key: 'absensi',

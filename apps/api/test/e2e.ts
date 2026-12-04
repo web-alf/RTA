@@ -43,6 +43,7 @@ const api = (s: { tok: string; cookie?: string }) => async (path: string, opt: a
 };
 const pj = api(await login2('pj@rta.local'));
 const us = api(await login2('ustadzah.spy@rta.local'));
+const notifOf = async (who: typeof pj, kind: string, id: number) => (await who('/notifications')).j.items.find((n: any) => n.kind === kind && n.entityId === id);
 const mn = api(await login2('manajer@rta.local'));
 
 console.log('Hafalan');
@@ -114,9 +115,15 @@ fd = new FormData(); fd.append('file', new Blob([png]), 'bukti.png');
 r = await fetch(B + `/public/tagihan/${token}/bukti`, { method: 'POST', body: fd }).then(async (x) => ({ s: x.status, j: await x.json() as any })); ok(r.s === 201, 'wali unggah bukti → menunggu verifikasi');
 r = await fetch(B + '/public/tagihan/salah-token').then((x) => ({ s: x.status })); ok(r.s === 404, 'token salah ditolak');
 r = await us('/bayar/payments?state=MENUNGGU'); const mine = r.j.find((p: any) => p.familyId === fam.id && p.source === 'WEB'); ok(!!mine && mine.hasProof, 'bukti wali muncul di antrean ustadzah');
+let np = await notifOf(pj, 'bayar_menunggu', mine.id);
+ok(!!np && np.readAt === null && np.link === '/bayar?tab=bukti' && !/Rp|\d{3}\.\d{3}/.test(np.title + np.body) && np.body.includes('link tagihan'), 'PJ mendapat notifikasi bukti wali menunggu verifikasi (tanpa nominal)');
+ok(!!(await notifOf(us, 'bayar_masuk', mine.id)) && !(await notifOf(us, 'bayar_menunggu', mine.id)), 'ustadzah cabang dikabari bukti masuk (bukan antrean verifikasi)');
 r = await us(`/bayar/payments/${mine.id}/verify`, { method: 'POST' }); ok(r.s === 403, 'ustadzah tidak bisa verifikasi (butuh PJ)');
 r = await pj(`/bayar/payments/${mine.id}/proof`); ok(r.s === 200, 'PJ bisa membuka file bukti');
 r = await pj(`/bayar/payments/${mine.id}/verify`, { method: 'POST' }); ok(r.s === 201, 'PJ memverifikasi');
+ok((await notifOf(pj, 'bayar_menunggu', mine.id)).readAt !== null, 'setelah diverifikasi, antrean PJ otomatis dibaca');
+ok(!!(await notifOf(us, 'bayar_terverifikasi', mine.id)) && !(await notifOf(pj, 'bayar_terverifikasi', mine.id)), 'ustadzah dikabari PJ memverifikasi; PJ yang memverifikasi tidak dikirimi');
+r = await pj(`/bayar/payments/${mine.id}/verify`, { method: 'POST' }); ok(r.s === 400, 'verifikasi ganda ditolak');
 r = await pj(`/bayar/payments/${mine.id}/cancel`, { method: 'POST', body: JSON.stringify({}) }); ok(r.s === 400, 'batal tanpa alasan ditolak');
 // catat tunai oleh ustadzah
 const f2 = (await us('/bayar/families')).j.find((f: any) => f.total > 0 && f.id !== fam.id);
@@ -125,6 +132,15 @@ fd = new FormData(); fd.append('familyId', String(f2.id)); fd.append('invoiceIds
 r = await us('/bayar/payments', { method: 'POST', body: fd }); ok(r.s === 400, 'nominal tidak sama dengan tagihan ditolak');
 fd.set('amount', String(inv.reduce((a: number, i: any) => a + i.amount, 0))); fd.append('matched', 'true');
 r = await us('/bayar/payments', { method: 'POST', body: fd }); ok(r.s === 201 && r.j.state === 'MENUNGGU', 'tunai dicatat ustadzah → tetap menunggu verifikasi PJ');
+const cash1 = r.j.id;
+np = await notifOf(pj, 'bayar_menunggu', cash1); ok(!!np && np.body.includes('tunai'), 'PJ mendapat notifikasi pembayaran tunai yang dicatat ustadzah');
+ok(!(await notifOf(us, 'bayar_masuk', cash1)), 'ustadzah pencatat tidak dikirimi notifikasi catatannya sendiri');
+await pj('/notifications/read', { method: 'POST', body: JSON.stringify({}) }); ok((await notifOf(pj, 'bayar_menunggu', cash1)).readAt === null, '"Tandai semua dibaca" tidak menghapus pembayaran yang menunggu verifikasi');
+r = await pj(`/bayar/payments/${cash1}/cancel`, { method: 'POST', body: JSON.stringify({ reason: 'Uang belum diterima bendahara' }) }); ok(r.s === 201, 'PJ menolak pembayaran tunai');
+np = await notifOf(us, 'bayar_ditolak', cash1); ok(!!np && np.body.includes('Uang belum diterima bendahara'), 'ustadzah mendapat notifikasi pembayaran ditolak beserta alasan');
+ok((await notifOf(pj, 'bayar_menunggu', cash1)).readAt !== null, 'setelah ditolak, antrean PJ otomatis dibaca');
+r = await us('/notifications/read', { method: 'POST', body: JSON.stringify({ entity: 'payment' }) }); ok(r.s === 200 && (await notifOf(us, 'bayar_ditolak', cash1)).readAt !== null, 'ustadzah membuka menu Bayar → kabar pembayaran dibaca');
+r = await us('/bayar/payments', { method: 'POST', body: fd }); ok(r.s === 201 && r.j.state === 'MENUNGGU', 'tunai dicatat ulang setelah ditolak');
 // daftar per santri: cari nama/ID santri, catat bayar hanya tagihan satu santri
 r = await us('/bayar/students'); ok(r.s === 200 && r.j.length > 0 && r.j.every((s: any) => s.branchName === 'Supriyadi' && s.nis && s.familyId && s.total > 0), `santri perlu ditagih (scope ustadzah): ${r.j.length}`);
 ok(!/subsid/i.test(JSON.stringify(r.j)), 'daftar per santri tanpa label subsidi');
@@ -224,7 +240,7 @@ const ugs = await login2(uacc.email); const ug = api(ugs);
 r = await ug('/students?size=100'); const gnkAll = (await pj(`/students?branchId=${gnk.id}&size=100`)).j.total;
 ok(r.s === 200 && r.j.total === gnkAll && gnkAll > 0 && r.j.rows.every((x: any) => x.branchName === 'Genuk'), `ustadzah Genuk melihat semua santri Genuk dari data yang sama dengan PJ (${r.j.total})`);
 r = await pj(`/students?branchId=${gnk.id}&status=AKTIF`); const cnt = r.j.counts;
-ok(cnt[''] === gnkAll && cnt.AKTIF === r.j.total && cnt.AKTIF + cnt.CUTI + cnt.INDENT + cnt.KELUAR === cnt[''], `jumlah per tab status sesuai filter cabang, tidak terpengaruh filter status ${JSON.stringify(cnt)}`);
+ok(cnt[''] === gnkAll && cnt.AKTIF === r.j.total && cnt.AKTIF + cnt.CUTI + cnt.INDENT === cnt[''] && cnt.KELUAR >= 0, `jumlah per tab status sesuai filter cabang, tidak terpengaruh filter status; "Semua" = Aktif + Cuti + Indent ${JSON.stringify(cnt)}`);
 {
   const L = (await pj(`/students?branchId=${gnk.id}&gender=L&size=100`)).j, P = (await pj(`/students?branchId=${gnk.id}&gender=P&size=100`)).j;
   ok(L.total + P.total === gnkAll && L.rows.every((x: any) => x.gender === 'L') && P.rows.every((x: any) => x.gender === 'P'), `filter jenis kelamin: L ${L.total} + P ${P.total} = ${gnkAll}`);
@@ -236,6 +252,8 @@ ok(cnt[''] === gnkAll && cnt.AKTIF === r.j.total && cnt.AKTIF + cnt.CUTI + cnt.I
   const spyId = (await pj('/branches')).j.find((b: any) => b.name === 'Supriyadi').id;
   r = await ug(`/students?branchId=${spyId}&gender=P`); ok(r.s === 200 && r.j.total === 0, 'ustadzah Genuk memilih cabang lain + filter kelamin → tetap kosong (scope cabang)');
   r = await pj(`/export/students.pdf?branchId=${gnk.id}&gender=P&level=JUZ30`); ok(r.s === 200, 'ekspor PDF menerima filter kelamin & jenjang');
+  r = await pj('/export/students.pdf'); ok(r.s === 200 && String(r.j).startsWith('%PDF'), 'ekspor PDF "Semua" (tabel terdaftar & keluar dipisah)');
+  r = await pj('/export/students.pdf?status=KELUAR'); ok(r.s === 200 && String(r.j).startsWith('%PDF'), 'ekspor PDF khusus santri keluar');
 }
 
 console.log('Hapus akun (daftar hapus 30 hari)');
@@ -302,8 +320,9 @@ r = await pj('/import/students/template?format=xlsx'); ok(r.s === 200 && String(
   ws.addRow(['RTA-SPY-902', 'Uji Impor Keluar', 'P', 'Semarang', '2017-06-07', 'Supriyadi', 'JUZ30', '2025-07-01', 'KELUAR', 'Data lama', null, 'Ayah Lama', 'Ibu Lama', '081299990008', 'Jl. Lama 2, Semarang']);
   fd = new FormData(); fd.append('file', new Blob([await wb.xlsx.writeBuffer()]), 'lama.xlsx');
   r = await pj('/import/students', { method: 'POST', body: fd }); ok(r.s === 201 && r.j.ok === true && r.j.total === 2, 'impor .xlsx santri berstatus CUTI & KELUAR ' + JSON.stringify(r.j.errors ?? r.j));
-  const st = async (q: string) => (await pj(`/students?q=${q}`)).j.rows[0]?.status;
-  ok((await st('Uji Impor Cuti')) === 'CUTI' && (await st('Uji Impor Keluar')) === 'KELUAR', 'status CUTI & KELUAR tersimpan sesuai file');
+  const st = async (q: string, status = '') => (await pj(`/students?q=${q}&status=${status}`)).j.rows[0]?.status;
+  ok((await st('Uji Impor Cuti')) === 'CUTI' && (await st('Uji Impor Keluar', 'KELUAR')) === 'KELUAR', 'status CUTI & KELUAR tersimpan sesuai file');
+  r = await pj('/students?q=Uji Impor Keluar'); ok(r.j.total === 0 && r.j.counts[''] === 0 && r.j.counts.KELUAR === 1, '"Semua" tidak memuat & tidak menghitung santri Keluar; jumlah Keluar terpisah');
 }
 { // hanya ID, nama, JK, cabang, jenjang, tgl bergabung, status, keterangan yang wajib; ID Santri dari file = ID resmi
   const head = 'ID Santri,Nama Lengkap,Jenis Kelamin,Tempat Lahir,Tanggal Lahir,Cabang,Jenjang,Tanggal Bergabung,Status,Keterangan Pendaftaran,Kategori Subsidi,Nama Ayah,Nama Ibu,No WA Wali,Alamat\n';
@@ -347,10 +366,26 @@ const srow = (await us('/students?status=AKTIF')).j.rows.find((x: any) => x.stat
 const ng = (await pj('/branches')).j.find((b: any) => b.name === 'Ngaliyan'); const ngc = (await pj('/classes')).j.find((c: any) => c.branchId === ng.id && c.level === 'JUZ30');
 r = await us(`/students/${sid}/requests`, { method: 'POST', body: JSON.stringify({ type: 'MUTASI', targetBranchId: ng.id, targetClassId: ngc.id, effectiveDate: '2026-11-01', reason: 'Pindah domisili' }) }); ok(r.s === 201, 'ustadzah mengajukan mutasi ' + JSON.stringify(r.j));
 const reqId = r.j.id;
+let nq = await notifOf(pj, 'pengajuan_masuk', reqId);
+ok(!!nq && nq.readAt === null && nq.link === `/pengajuan?buka=${reqId}` && nq.title.includes('Ngaliyan') && !nq.body.includes('Pindah domisili'), 'PJ mendapat notifikasi pengajuan mutasi masuk (tanpa teks alasan)');
+ok(!(await notifOf(us, 'pengajuan_masuk', reqId)), 'pengaju tidak menerima notifikasi pengajuannya sendiri');
+await pj('/notifications/read', { method: 'POST', body: JSON.stringify({}) });
+ok((await notifOf(pj, 'pengajuan_masuk', reqId)).readAt === null, '"Tandai semua dibaca" tidak menghapus pengajuan yang menunggu keputusan');
 r = await pj(`/requests/${reqId}`); ok(r.s === 200 && r.j.to.branch === 'Ngaliyan' && r.j.to.spp === 200000, `detail tinjau: ${r.j.from.branch} → ${r.j.to.branch}, SPP ${r.j.from.spp} → ${r.j.to.spp}, tunggakan ${r.j.checks.tunggakan}`);
 r = await us(`/requests/${reqId}/withdraw`, { method: 'POST' }); ok(r.s === 201, 'ustadzah menarik pengajuan');
+ok((await notifOf(pj, 'pengajuan_masuk', reqId)).readAt !== null, 'pengajuan ditarik → notifikasi PJ otomatis dibaca');
+r = await us(`/students/${sid}/requests`, { method: 'POST', body: JSON.stringify({ type: 'KELUAR', effectiveDate: '2026-11-01', reason: 'Pindah kota' }) }); const rejId = r.j.id;
+r = await pj(`/requests/${rejId}/reject`, { method: 'POST', body: JSON.stringify({ note: 'Mohon konfirmasi wali dulu' }) }); ok(r.s === 201, 'PJ menolak pengajuan keluar');
+nq = await notifOf(us, 'pengajuan_ditolak', rejId); ok(!!nq && nq.body.includes('Mohon konfirmasi wali dulu') && nq.readAt === null, 'ustadzah mendapat notifikasi pengajuan ditolak beserta alasan');
+ok((await notifOf(pj, 'pengajuan_masuk', rejId)).readAt !== null, 'pengajuan ditolak → notifikasi PJ otomatis dibaca');
+r = await pj(`/requests/${rejId}/approve`, { method: 'POST', body: JSON.stringify({}) }); ok(r.s === 400, 'pengajuan yang sudah ditolak tidak bisa disetujui');
 r = await us(`/students/${sid}/requests`, { method: 'POST', body: JSON.stringify({ type: 'MUTASI', targetBranchId: ng.id, targetClassId: ngc.id, effectiveDate: '2026-11-01', reason: 'Pindah domisili' }) });
-r = await pj(`/requests/${r.j.id}/approve`, { method: 'POST', body: JSON.stringify({}) }); ok(r.s === 201, 'PJ menyetujui mutasi');
+const appId = r.j.id;
+r = await pj(`/requests/${appId}/approve`, { method: 'POST', body: JSON.stringify({}) }); ok(r.s === 201, 'PJ menyetujui mutasi');
+ok(!!(await notifOf(us, 'pengajuan_disetujui', appId)), 'ustadzah pengaju mendapat notifikasi mutasi disetujui');
+ok(!(await notifOf(us, 'santri_pindah_keluar', appId)), 'pengaju tidak mendapat notifikasi ganda (santri pindah)');
+ok((await notifOf(pj, 'pengajuan_masuk', appId)).readAt !== null, 'mutasi disetujui → antrean PJ otomatis dibaca');
+r = await us('/notifications/read', { method: 'POST', body: JSON.stringify({ entity: 'request' }) }); ok(r.s === 200 && (await notifOf(us, 'pengajuan_disetujui', appId)).readAt !== null, 'ustadzah membuka menu Pengajuan → kabar keputusan dibaca');
 r = await pj(`/spp/students?q=`); const moved = r.j.rows.find((x: any) => x.id === sid); ok(moved && moved.sisa >= 100000, `biaya pindah tercatat (sisa ${moved?.sisa})`);
 r = await us(`/students/${sid}`); ok(r.s === 404, 'setelah mutasi, ustadzah asal tidak lagi melihat santri');
 r = await pj(`/students/${sid}`); ok(r.j.nis === srow.nis && srow.nis.startsWith('RTA-SPY-'), `ID santri tidak berubah setelah mutasi (${r.j.nis})`);
@@ -365,8 +400,47 @@ r = await mn('/settings'); ok(r.s === 200 && r.j.values.reregistrationFee === 10
   r = await us(`/settings/branches/${gnk.branchId}/bank`, { method: 'PATCH', body: body('111 222 333') }); ok(r.s === 404, 'ustadzah Supriyadi tidak bisa mengubah rekening cabang Genuk (404)');
   r = await mn(`/settings/branches/${spy.branchId}/bank`, { method: 'PATCH', body: body('111 222 333') }); ok(r.s === 403, 'manajer tidak bisa mengubah rekening');
   r = await us(`/settings/branches/${spy.branchId}/bank`, { method: 'PATCH', body: body('12ab') }); ok(r.s === 400, 'nomor rekening berhuruf ditolak');
-  r = await us(`/settings/branches/${spy.branchId}/bank`, { method: 'PATCH', body: body('1234 5678 90') }); ok(r.s === 200 && r.j.changed, 'ustadzah mengubah rekening cabangnya sendiri');
-  r = await pj(`/settings/branches/${gnk.branchId}/bank`, { method: 'PATCH', body: body('9999 0000 11') }); ok(r.s === 200, 'PJ mengubah rekening cabang lain (Genuk)');
+  // Ustadzah hanya mengajukan; rekening baru berlaku setelah PJ menyetujui (pengaturan.setujui) + notifikasi
+  const spyAcc = () => pj('/settings').then((x) => x.j.banks.find((b: any) => b.branchName === 'Supriyadi').account as string);
+  const before = await spyAcc();
+  const unreadPj = async () => ((await pj('/notifications/summary')).j.byLink?.['/pengaturan'] ?? 0) as number;
+  const pj0 = await unreadPj();
+  r = await us(`/settings/branches/${spy.branchId}/bank`, { method: 'PATCH', body: body('1234 5678 90') });
+  ok(r.s === 200 && r.j.pending === true && !r.j.changed && r.j.requestId > 0, 'ustadzah mengubah rekening cabangnya → menjadi pengajuan menunggu PJ');
+  const req1 = r.j.requestId;
+  ok((await spyAcc()) === before, 'rekening belum berubah sebelum disetujui PJ');
+  r = await us(`/settings/branches/${spy.branchId}/bank`, { method: 'PATCH', body: body('1111 2222 33') }); ok(r.s === 400, 'pengajuan kedua untuk cabang yang sama ditolak selama masih menunggu');
+  ok((await unreadPj()) === pj0 + 1, 'PJ mendapat notifikasi belum dibaca di Pengaturan');
+  r = await pj('/notifications'); const nReq = r.j.items.find((n: any) => n.kind === 'rekening_diajukan' && n.entityId === req1);
+  ok(!!nReq && nReq.body.includes('•••• 7890') && !nReq.body.includes('1234 5678 90'), 'isi notifikasi PJ memasking nomor rekening');
+  r = await pj('/notifications/read', { method: 'POST', body: JSON.stringify({ entity: 'bank_change' }) });
+  ok(r.s === 200 && (await unreadPj()) === pj0 + 1, 'membuka Pengaturan tidak menghapus notifikasi yang menunggu keputusan');
+  r = await pj('/notifications/read', { method: 'POST', body: JSON.stringify({}) });
+  ok(r.s === 200 && (await unreadPj()) === pj0 + 1, '"Tandai semua dibaca" di lonceng tidak menghapus notifikasi yang menunggu keputusan');
+  r = await pj('/dashboard'); ok(r.j.tindakan.count.rekening === 1 && r.j.tindakan.banks[0].branchName === 'Supriyadi' && !JSON.stringify(r.j.tindakan.banks).includes('1234'), 'Beranda PJ: perubahan rekening masuk "Perlu tindakan" (tanpa nomor rekening)');
+  r = await us('/dashboard'); ok(r.j.tindakan.count.rekening === null, 'Beranda ustadzah tidak menampilkan antrean persetujuan rekening');
+  r = await us('/settings'); ok(r.j.bankRequests.some((x: any) => x.id === req1 && x.state === 'MENUNGGU'), 'ustadzah melihat status pengajuannya di Pengaturan');
+  r = await us(`/settings/bank-requests/${req1}/approve`, { method: 'POST' }); ok(r.s === 403, 'ustadzah tidak bisa menyetujui pengajuan rekening');
+  r = await mn(`/settings/bank-requests/${req1}/approve`, { method: 'POST' }); ok(r.s === 403, 'manajer tidak bisa menyetujui pengajuan rekening');
+  r = await pj(`/settings/bank-requests/${req1}/reject`, { method: 'POST', body: JSON.stringify({ note: '' }) }); ok(r.s === 400, 'tolak pengajuan rekening wajib alasan');
+  r = await pj(`/settings/bank-requests/${req1}/approve`, { method: 'POST' }); ok(r.s === 200, 'PJ menyetujui pengajuan rekening');
+  ok((await spyAcc()) === '1234 5678 90', 'rekening baru berlaku setelah disetujui');
+  ok((await unreadPj()) === pj0, 'notifikasi PJ untuk pengajuan itu otomatis dibaca setelah diputuskan');
+  r = await pj(`/settings/bank-requests/${req1}/approve`, { method: 'POST' }); ok(r.s === 400, 'pengajuan yang sudah diputuskan tidak bisa disetujui lagi');
+  r = await us('/notifications'); ok(r.j.items.some((n: any) => n.kind === 'rekening_disetujui' && n.entityId === req1 && n.readAt === null), 'ustadzah mendapat notifikasi pengajuan disetujui');
+  // Ditolak dengan alasan → rekening tetap; pengaju dikabari
+  r = await us(`/settings/branches/${spy.branchId}/bank`, { method: 'PATCH', body: body('5555 6666 77') }); const req2 = r.j.requestId;
+  r = await pj(`/settings/bank-requests/${req2}/reject`, { method: 'POST', body: JSON.stringify({ note: 'Nomor belum sesuai buku tabungan' }) }); ok(r.s === 200, 'PJ menolak pengajuan rekening dengan alasan');
+  ok((await spyAcc()) === '1234 5678 90', 'rekening tetap yang lama setelah ditolak');
+  r = await us('/notifications'); ok(r.j.items.some((n: any) => n.kind === 'rekening_ditolak' && n.entityId === req2 && n.body.includes('Nomor belum sesuai buku tabungan')), 'ustadzah mendapat notifikasi ditolak beserta alasan');
+  // Ditarik pengaju → antrean PJ hilang
+  r = await us(`/settings/branches/${spy.branchId}/bank`, { method: 'PATCH', body: body('7777 8888 99') }); const req3 = r.j.requestId;
+  r = await pj(`/settings/bank-requests/${req3}/withdraw`, { method: 'POST' }); ok(r.s === 400, 'PJ tidak bisa menarik pengajuan milik ustadzah (pakai tolak)');
+  r = await us(`/settings/bank-requests/${req3}/withdraw`, { method: 'POST' }); ok(r.s === 200 && (await unreadPj()) === pj0, 'ustadzah menarik pengajuannya; antrean PJ bersih');
+  r = await us('/notifications/read', { method: 'POST', body: JSON.stringify({ entity: 'bank_change' }) }); ok(r.s === 200 && r.j.read >= 2, 'ustadzah membuka Pengaturan → notifikasi hasil keputusan dibaca');
+  r = await us('/notifications/read', { method: 'POST', body: JSON.stringify({ entity: 'lainnya' }) }); ok(r.s === 400, 'entity notifikasi tak dikenal ditolak');
+  r = await pj(`/settings/branches/${gnk.branchId}/bank`, { method: 'PATCH', body: body('9999 0000 11') }); ok(r.s === 200 && r.j.changed && !r.j.pending, 'PJ mengubah rekening cabang lain (Genuk) langsung berlaku');
+  r = await us('/notifications'); ok(!r.j.items.some((n: any) => n.kind === 'rekening_diubah' && n.branchId === gnk.branchId), 'ustadzah Supriyadi tidak dikabari perubahan rekening cabang lain');
   const after = (await pj('/settings')).j.banks;
   ok(after.find((b: any) => b.branchName === 'Supriyadi').account === '1234 5678 90' && after.find((b: any) => b.branchName === 'Genuk').account === '9999 0000 11' && after.find((b: any) => b.branchName === 'Ngaliyan').isDefault, 'rekening tiap cabang terpisah; cabang lain tetap rekening bawaan');
   r = await pj(`/audit?entity=branch&entityId=${spy.branchId}`); ok(r.j.some((a: any) => a.action === 'ubah_rekening' && a.newValue?.bankAccount === '1234 5678 90'), 'perubahan rekening tercatat di audit');
@@ -609,7 +683,8 @@ console.log('Pendaftaran (cicilan)');
   ok(row && row.scheme === 'BELUM_DIATUR' && row.fee === fee && row.status === 'BELUM_BAYAR', `santri baru masuk menu Pendaftaran: skema belum diatur, belum bayar ${fee}`);
   r = await mn('/registrations'); ok(r.s === 200 && r.j.minDp === 100000 && r.j.maxInstallments === 3, 'manajer bisa melihat menu Pendaftaran; aturan dari Pengaturan (DP min Rp100.000, maks 3 kali)');
   r = await us('/registrations'); ok(r.s === 200 && r.j.rows.every((x: any) => x.branchName === 'Supriyadi'), 'ustadzah hanya melihat pendaftaran cabangnya');
-  r = await plan(a.id, { scheme: 'CICIL', count: 3, dp: 100000 }, us); ok(r.s === 403, 'ustadzah tidak bisa mengatur skema cicilan');
+  r = await plan(a.id, { scheme: 'CICIL', count: 3, dp: 100000 }, us); ok(r.s === 404, 'ustadzah tidak bisa mengatur skema santri cabang lain (404, bukan 403)');
+  r = await plan(a.id, { scheme: 'LUNAS' }, mn); ok(r.s === 403, 'manajer tidak bisa mengatur skema pendaftaran');
   r = await plan(a.id, { scheme: 'CICIL', count: 3, dp: 75000 }); ok(r.s === 400 && /DP minimal/.test(r.j.message), 'DP di bawah minimal ditolak');
   r = await plan(a.id, { scheme: 'CICIL', count: 4, dp: 100000 }); ok(r.s === 400, 'lebih dari maksimal kali bayar ditolak');
   r = await plan(a.id, { scheme: 'CICIL', count: 3, dp: 100000, dueDates: [today, today, plusMonth(today, 1)] }); ok(r.s === 400 && /bulan yang berbeda/.test(r.j.message), 'jatuh tempo di bulan yang sama ditolak');
@@ -638,6 +713,14 @@ console.log('Pendaftaran (cicilan)');
   row = await rowOf(b.id); ok(row.status === 'TERLAMBAT' && row.installments[0].status === 'TUNGGAKAN', 'DP lewat jatuh tempo → Terlambat');
   const c = await mk('Uji Lunas Langsung', '081299990063');
   r = await plan(c.id, { scheme: 'LUNAS' }); row = await rowOf(c.id); ok(r.s === 201 && row.scheme === 'LUNAS' && row.count === 1 && row.fee === fee, 'skema lunas langsung: satu tagihan');
+  // ustadzah mengatur skema santri di cabangnya sendiri (Supriyadi)
+  const spyB = (await pj('/branches')).j.find((x: any) => x.code === 'SPY');
+  const spyCls = (await pj('/classes')).j.find((x: any) => x.branchId === spyB.id && x.level === 'JUZ30');
+  const u1 = (await pj('/students', { method: 'POST', body: JSON.stringify({ fullName: 'Uji Skema Ustadzah', gender: 'P', birthPlace: 'Semarang', birthDate: '2019-02-03',
+    branchId: spyB.id, classId: spyCls.id, joinDate: today, status: 'AKTIF', family: { fatherName: 'Ayah Uji Skema Ustadzah', motherName: 'Ibu Uji', waPhone: '081299990064', address: 'Jl. Uji' } }) })).j;
+  r = await plan(u1.id, { scheme: 'CICIL', count: 2, dp: 100000 }, us); row = await rowOf(u1.id);
+  ok(r.s === 201 && row.scheme === 'CICIL' && row.count === 2, 'ustadzah bisa mengatur skema cicilan santri cabangnya');
+  r = await pj(`/audit?entity=student&entityId=${u1.id}`); ok(r.j.some((x: any) => x.action === 'atur_skema_pendaftaran'), 'skema dari ustadzah tercatat di audit');
   await pj('/settings', { method: 'PATCH', body: JSON.stringify({ registrationMaxInstallments: 2 }) });
   const d2 = await mk('Uji Batas Cicilan', '081299990064');
   r = await plan(d2.id, { scheme: 'CICIL', count: 3, dp: 100000 }); ok(r.s === 400, 'maksimal kali bayar mengikuti Pengaturan');

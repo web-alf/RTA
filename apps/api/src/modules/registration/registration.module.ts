@@ -114,7 +114,7 @@ export class RegistrationService {
   }
 
   /**
-   * Atur skema pembayaran pendaftaran (PJ). Tagihan lama dibatalkan (voided, tidak dihapus) dan diganti:
+   * Atur skema pembayaran pendaftaran (pendaftaran.edit: PJ, ustadzah untuk santri cabangnya). Tagihan lama dibatalkan (voided, tidak dihapus) dan diganti:
    * LUNAS = satu tagihan; CICIL = DP + sisa dibagi rata (kelipatan Rp1.000, cicilan terakhir menyerap selisih), jatuh tempo per bulan.
    * Hanya selama belum ada pembayaran (terverifikasi/menunggu) agar riwayat bayar tidak berubah.
    */

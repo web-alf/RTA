@@ -24,6 +24,9 @@ export default function Bayar() {
   const [sp, setSp] = useSearchParams();
   const tab = (sp.get('tab') as 'kirim' | 'bukti' | 'riwayat') ?? 'kirim';
   const pend = useQuery({ queryKey: ['payments', 'MENUNGGU'], queryFn: () => get('/bayar/payments?state=MENUNGGU') });
+  const qc = useQueryClient();
+  // Membuka menu Bayar = kabar pembayaran dibaca (bukti yang menunggu verifikasi PJ tetap di lonceng sampai diputuskan)
+  useEffect(() => { post('/notifications/read', { entity: 'payment' }).then(() => qc.invalidateQueries({ queryKey: ['notif-summary'] })).catch(() => {}); }, [qc]);
   const [upload, setUpload] = useState<Stu | true | null>(null);
   return (
     <div className="space-y-5">
